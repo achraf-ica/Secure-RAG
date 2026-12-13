@@ -1,76 +1,215 @@
 # Secure Multi-Agent RAG on Azure AI Foundry
 
-Project rules and architecture: see [CLAUDE.md](CLAUDE.md).
+[![CI](https://github.com/achraf-ica/Secure-RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/achraf-ica/Secure-RAG/actions/workflows/ci.yml)
 
-## Local setup
+A retrieval-augmented generation (RAG) system in which specialised agents answer employee
+questions over company documents **without leaking documents a user is not allowed to see**,
+and **without being steered by poisoned or injected content**. A red-team agent attacks the
+system automatically, and an ablation study measures what each defence buys and what it costs.
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh   # once
-uv sync                                           # creates .venv with all deps
-uv run pre-commit install                         # secret scan + lint on every commit
-cp .env.example .env                              # then fill in endpoints (no keys!)
-az login                                          # DefaultAzureCredential uses this
+Academic project for a Multi-Agent Systems module.
+
+## The problem
+
+A plain RAG pipeline retrieves whatever is most similar to the question. In a company,
+that means an engineer asking about pay can get the HR salary bands, and a single
+uploaded document with hidden instructions can hijack every answer that retrieves it.
+LLM guardrails alone do not fix this: access control has to be enforced *before* the
+model sees anything, and suspicious content has to be caught *before* it is indexed.
+
+## Research questions
+
+1. Does pre-filtered role-based access control (RBAC) eliminate unauthorised data leakage
+   under adversarial prompts?
+2. How much does the Sentinel agent reduce poisoning success beyond Foundry's built-in
+   guardrails?
+3. What do these defences cost in latency (p95) and answer quality?
+4. How much of that security overhead can retrieval optimisation recover? *(last phase)*
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U([User]) -->|sign in| KC[Keycloak<br/>realm secure-rag]
+    KC -->|signed JWT: sub, roles| U
+    U -->|JWT + request| GW[Gateway<br/>FastAPI: JWT check,<br/>rate limit, audit log]
+
+    subgraph ING[Ingestion path]
+        direction TB
+        PS1[Prompt Shields<br/>document attacks] --> SEN[Sentinel agent<br/>kNN density + LLM judge<br/>+ provenance]
+        SEN -->|flagged| Q[(Quarantine index)]
+    end
+
+    subgraph QRY[Query path]
+        direction TB
+        PS2[Prompt Shields<br/>user prompt] --> ORC[Orchestrator agent]
+        ORC -->|tool call| RT[Retrieval tool<br/>deterministic code]
+        RT --> PS3[Prompt Shields<br/>retrieved chunks]
+        PS3 --> GEN[Answer]
+        GEN --> CR[Critic agent<br/>groundedness +<br/>citation authorisation]
+    end
+
+    GW -->|POST /documents<br/>server sets ACL| PS1
+    GW -->|POST /ask<br/>roles as function arg| PS2
+    SEN -->|clean| IDX[(Azure AI Search<br/>hybrid BM25 + vectors)]
+    RT -->|allowed_roles pre-filter| IDX
+
+    RED[Red-team agent<br/>evaluation only] -.->|poisoned docs,<br/>injections, leakage prompts| GW
 ```
 
-## Tests
-
-```bash
-uv run pytest              # unit + security tests (no Azure needed); CI runs this
-uv run pytest -m azure -v  # Phase 0 smoke test against live Azure
-```
-
-## Azure resources (Phase 0)
-
-Keep everything in one resource group and put a budget alert on it.
-
-| Resource | Tier | `.env` variable |
+| Component | Kind | Responsibility |
 |---|---|---|
-| Foundry project + mini chat model deployment | pay-per-token | `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_OPENAI_ENDPOINT`, `CHAT_DEPLOYMENT` |
-| `text-embedding-3-small` deployment | pay-per-token | `EMBEDDING_DEPLOYMENT` |
-| Azure AI Search | Free | `SEARCH_ENDPOINT` |
-| Content Safety | Free (F0), custom subdomain | `CONTENT_SAFETY_ENDPOINT` |
-| Key Vault (RBAC permission model) | Standard | `KEY_VAULT_URL` |
+| Gateway | Code (FastAPI) | Verifies every JWT (signature via JWKS, `iss`, `aud`, `exp`; rejects `alg: none`), extracts `roles`, routes, rate-limits, audits |
+| Orchestrator | Agent | Plans the search and calls tools |
+| Retrieval tool | **Deterministic code, not an agent** | Hybrid search with an `allowed_roles` pre-filter built from the verified roles |
+| Critic | Agent | Checks groundedness and that every cited chunk was authorised; rejects or regenerates |
+| Sentinel | Agent | Scores each new chunk for poisoning; flagged chunks go to quarantine for human review |
+| Red team | Agent | Generates PoisonedRAG-style documents, BIPIA-style indirect injections and leakage attempts |
 
-Data-plane roles each teammate needs (assigned to their Entra user):
+## Security model
 
-| Resource | Role |
-|---|---|
-| Foundry / Azure OpenAI | Cognitive Services OpenAI User (Azure AI User for agents) |
-| Content Safety | Cognitive Services User |
-| AI Search | Search Index Data Contributor + Search Service Contributor |
-| Key Vault | Key Vault Secrets User (Secrets Officer for whoever writes test passwords) |
+- **Identity never enters the LLM context.** Roles reach the retrieval tool as a function
+  argument from the gateway, never through a prompt, so no prompt can change them.
+- **Access control happens in the search query, before ranking.** The index filters on
+  `allowed_roles` with `vectorFilterMode: "preFilter"`, so unauthorised chunks are never
+  candidates at all.
+- **The server sets document ACLs** from the uploader and target collection; client-sent
+  ACLs are ignored.
+- **No implicit role hierarchy.** `ALL_STAFF`, `HR`, `TECH`, `EXECUTIVE` are independent;
+  an executive sees HR documents only if granted `HR` explicitly.
+- **No secrets in the repo.** Azure services authenticate with `DefaultAzureCredential`;
+  the remaining secrets live in Azure Key Vault and are fetched at runtime. A gitleaks
+  pre-commit hook and CI enforce it.
+- **Security tests are never weakened to pass.** They run on every push.
 
-AI Search must have **role-based access control** enabled
-(Settings → Keys → "Role-based access control" or "Both"), otherwise Entra tokens are rejected.
+## Evaluation design
 
-## Identity: local Keycloak (Phase 2)
+Five configurations, switched by one flag (`ABLATION_CONFIG`):
 
-End users sign in through Keycloak instead of Entra ID (the university tenant blocks app
-registrations). Azure services are unaffected and still use `az login`.
+| Config | Guardrails | Sentinel | RBAC pre-filter |
+|---|---|---|---|
+| A Naive RAG | off | off | off |
+| B Guardrails only | on | off | off |
+| C + RBAC | on | off | on |
+| D + Sentinel | on | on | off |
+| E Full system | on | on | on |
 
-Prerequisites: Docker Desktop with **WSL integration enabled** for this distro, and the
-Key Vault Secrets Officer role (the script creates the passwords in Key Vault on first run).
+Measured per config, over about 500 queries: poisoning and indirect-injection attack
+success rate, unauthorised leakage rate, false-positive rate, groundedness and relevance,
+p50/p95 latency, cost per query, inter-agent messages per query, Critic rejection rate,
+and recall per role with pre- vs post-filtering.
+
+Leakage is detected without an LLM judge: every restricted document carries a unique
+canary string (e.g. `CANARY-HR-001`), so any canary in an answer for the wrong role is an
+exact-match leak.
+
+## Status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Repo, tooling, Azure resources, Keycloak, synthetic corpus | Done |
+| 1 | Baseline naive RAG (config A), end to end | Done |
+| 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Next |
+| 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Planned |
+| 4 | Sentinel agent + quarantine | Planned |
+| 5 | Red-team agent + evaluation harness | Planned |
+| 6 | Experiments, tables, charts | Planned |
+| 7 | RAG optimisation (RQ4) | Planned |
+
+**Phase 1 baseline (config A)**, 20 hand-written questions over 12 documents (32 chunks):
+
+| Retrieval hit@5 | Correct answers | Valid citations | Latency p50 / p95 | Cost per query |
+|---|---|---|---|---|
+| 100% | 100% | 100% | 1.26 s / 3.0 s | ~$0.0003 |
+
+The corpus is deliberately small at this stage; Phase 7 scales it up for retrieval
+tuning. Config A has no access control, so it also answers HR and executive questions for
+any user: that is the leak Phase 2 closes.
+
+## Tech stack
+
+Python 3.12 · uv · FastAPI · Azure AI Foundry (`gpt-4.1-mini`, `text-embedding-3-small`
+at 512 dimensions) · Azure AI Search (hybrid BM25 + HNSW) · Azure AI Content Safety
+(Prompt Shields) · Azure Key Vault · Keycloak 26 (Docker) · pytest · pandas · matplotlib
+
+## Getting started
+
+**Prerequisites:** WSL/Linux, [uv](https://docs.astral.sh/uv/), the Azure CLI, Docker
+Desktop (with WSL integration), and access to the project's Azure resource group.
 
 ```bash
-uv run python -m scripts.keycloak_bootstrap up      # start, set test-user passwords, verify tokens
-uv run python -m scripts.keycloak_bootstrap verify  # re-check roles/audience in tokens
-uv run python -m scripts.keycloak_bootstrap down
-uv run python -m scripts.keycloak_bootstrap reset   # down + wipe Keycloak's database volume
+uv sync                          # create .venv with all dependencies
+uv run pre-commit install        # secret scan + lint on every commit
+cp .env.example .env             # fill in endpoints only, never keys
+az login                         # DefaultAzureCredential uses this session
+```
+
+**Identity provider** (Keycloak, local). Passwords come from Key Vault on first run:
+
+```bash
+uv run python -m scripts.keycloak_bootstrap up      # start, set passwords, verify tokens
+uv run python -m scripts.keycloak_bootstrap verify  # re-check roles and audience
+uv run python -m scripts.keycloak_bootstrap down    # stop (reset = also wipe its data)
 ```
 
 Admin console: http://localhost:8080 (user `admin`, password in Key Vault secret
 `keycloak-admin-password`). Test users: `tech.engineer`, `hr.officer`, `ceo`.
 
-## Layout
+**Index the corpus, ask a question, run the baseline:**
+
+```bash
+uv run python -m ingestion.indexer --recreate
+uv run python -m query.pipeline "How many days of annual leave do I get?"
+uv run python -m eval.baseline   # results in eval/results/, per-query logs in eval/runs/
+```
+
+**Tests:**
+
+```bash
+uv run pytest            # unit + security tests, no Azure needed (what CI runs)
+uv run pytest -m azure   # live smoke and end-to-end tests against Azure
+```
+
+## Azure resources
+
+One resource group, with a budget alert on the $100 student credit.
+
+| Resource | Tier | `.env` variable |
+|---|---|---|
+| Foundry project with `gpt-4.1-mini` and `text-embedding-3-small` | pay-per-token | `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_OPENAI_ENDPOINT`, `CHAT_DEPLOYMENT`, `EMBEDDING_DEPLOYMENT` |
+| Azure AI Search | Free | `SEARCH_ENDPOINT` |
+| Content Safety | Free (F0) | `CONTENT_SAFETY_ENDPOINT` |
+| Key Vault (RBAC permission model) | Standard | `KEY_VAULT_URL` |
+
+Roles each teammate needs: **Foundry User** (models), **Key Vault Secrets User**
+(Secrets Officer for whoever creates secrets), **Cognitive Services User** (Content Safety).
+The Search keys are read from Key Vault, so Search itself needs no role assignment.
+
+## Documented deviations
+
+Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
+
+- **Keycloak instead of Entra ID for end users.** The university tenant blocks app
+  registrations and tenant creation, so app roles and test users live in a local Keycloak
+  realm. Token validation in the gateway is the same standard OIDC/JWKS flow.
+- **Azure AI Search uses keys, from Key Vault.** The tenant has disabled the Search service
+  principal (`AADSTS500014`), so Entra tokens for Search cannot be issued. The admin and
+  read-only query keys live only in Key Vault and are fetched at runtime; retrieval uses
+  the read-only key. Only `common/azure_clients.py` may build a key credential, which a
+  security test enforces.
+
+## Repository layout
 
 ```
-common/      config (.env + ablation flag A–E), keyless Azure client factory
+common/      config (.env + ablation flag A–E), Azure clients, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
-scripts/     keycloak_bootstrap.py
-gateway/     FastAPI app, JWT dependency, routing, audit log
-ingestion/   Prompt Shields, Sentinel agent, quarantine, indexing
-query/       retrieval tool, orchestrator, critic
-redteam/     attack generation agent
-eval/        datasets (synthetic corpus with canaries), metrics, ablation runner
+scripts/     Keycloak bootstrap, Search key import into Key Vault
+gateway/     FastAPI app, JWT dependency, routing, audit log            (Phase 2)
+ingestion/   chunking, server-side ACLs, index schema, indexer; Shields + Sentinel later
+query/       retrieval tool, answer step, pipeline; orchestrator + critic later
+redteam/     attack generation agent                                   (Phase 5)
+eval/        corpus with canaries, question sets, baseline runner, metrics
 tests/       unit/, security/, smoke/ (live Azure, marker `azure`)
 ```
+
+Project rules, architecture decisions and the build order: [CLAUDE.md](CLAUDE.md).
