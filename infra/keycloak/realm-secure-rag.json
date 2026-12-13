@@ -1,0 +1,97 @@
+{
+  "realm": "secure-rag",
+  "enabled": true,
+  "sslRequired": "external",
+  "accessTokenLifespan": 300,
+  "bruteForceProtected": true,
+  "registrationAllowed": false,
+  "roles": {
+    "client": {
+      "secure-rag-api": [
+        { "name": "ALL_STAFF", "composite": false },
+        { "name": "HR", "composite": false },
+        { "name": "TECH", "composite": false },
+        { "name": "EXECUTIVE", "composite": false }
+      ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "secure-rag-api",
+      "name": "Secure RAG gateway (token audience, holds the app roles)",
+      "enabled": true,
+      "bearerOnly": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "secure-rag-cli",
+      "name": "Test and evaluation client (test users only)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "audience-secure-rag-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "secure-rag-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "roles-top-level-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "usermodel.clientRoleMapping.clientId": "secure-rag-api",
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "tech.engineer",
+      "enabled": true,
+      "email": "tech.engineer@example.com",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Engineer",
+      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "TECH"] }
+    },
+    {
+      "username": "hr.officer",
+      "enabled": true,
+      "email": "hr.officer@example.com",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "HR Officer",
+      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "HR"] }
+    },
+    {
+      "username": "ceo",
+      "enabled": true,
+      "email": "ceo@example.com",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "CEO",
+      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "EXECUTIVE"] }
+    }
+  ]
+}

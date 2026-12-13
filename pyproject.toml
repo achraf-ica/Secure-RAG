@@ -1,0 +1,43 @@
+[project]
+name = "secure-rag"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "azure-ai-contentsafety>=1.0.0",
+    "azure-ai-projects>=2.11.0",
+    "azure-identity>=1.27.1",
+    "azure-keyvault-secrets>=4.12.0",
+    "azure-search-documents>=12.1.0",
+    "fastapi>=0.166.0",
+    "httpx>=0.29.0",
+    "matplotlib>=3.11.2",
+    "openai>=3.66.0",
+    "pandas>=3.1.2",
+    "pyjwt[crypto]>=2.15.1",
+    "uvicorn>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Tests marked `azure` call live Azure services; CI and the default run skip them.
+addopts = "-m 'not azure'"
+markers = [
+    "azure: needs live Azure resources and `az login` (run with: uv run pytest -m azure)",
+    "security: RBAC / auth security tests; never weaken or skip these",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]  # assert is fine in tests

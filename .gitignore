@@ -1,0 +1,22 @@
+# Secrets and local config: endpoints only, never committed
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Evaluation outputs (raw logs can contain retrieved document text)
+eval/results/
+eval/runs/
+
+# Editors / OS
+.vscode/
+.idea/
+*:Zone.Identifier
+.DS_Store

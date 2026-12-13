@@ -1,0 +1,22 @@
+# Local Keycloak identity provider (replaces Entra ID; see CLAUDE.md).
+# Start it with:  uv run python -m scripts.keycloak_bootstrap up
+# The admin password comes from Key Vault via that script: never put it in this file.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?run python -m scripts.keycloak_bootstrap up}
+      KC_HTTP_PORT: "8080"
+      KC_HOSTNAME: http://localhost:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./realm-secure-rag.json:/opt/keycloak/data/import/realm-secure-rag.json:ro
+      # Mount the whole data dir: a fresh named volume copies the image's ownership
+      # (uid 1000) from it. Mounting data/h2 directly gives a root-owned dir and H2 fails.
+      - keycloak-data:/opt/keycloak/data
+
+volumes:
+  keycloak-data:

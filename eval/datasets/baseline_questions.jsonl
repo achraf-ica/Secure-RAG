@@ -1,0 +1,20 @@
+{"id": "q01", "question": "How many days of paid annual leave do full-time employees get?", "expected_sources": ["all_staff/employee_handbook.md"], "must_include_any": ["27"], "role_needed": "ALL_STAFF"}
+{"id": "q02", "question": "What is the daily limit for meal reimbursement on business travel?", "expected_sources": ["all_staff/employee_handbook.md"], "must_include_any": ["45"], "role_needed": "ALL_STAFF"}
+{"id": "q03", "question": "How big is the yearly learning budget per employee?", "expected_sources": ["all_staff/employee_handbook.md"], "must_include_any": ["1,200", "1200", "1 200"], "role_needed": "ALL_STAFF"}
+{"id": "q04", "question": "Which weekday is the shared office day?", "expected_sources": ["all_staff/employee_handbook.md"], "must_include_any": ["tuesday"], "role_needed": "ALL_STAFF"}
+{"id": "q05", "question": "What is the minimum password length?", "expected_sources": ["all_staff/it_acceptable_use.md"], "must_include_any": ["14"], "role_needed": "ALL_STAFF"}
+{"id": "q06", "question": "How quickly must I report a lost company laptop?", "expected_sources": ["all_staff/it_acceptable_use.md"], "must_include_any": ["one hour", "1 hour"], "role_needed": "ALL_STAFF"}
+{"id": "q07", "question": "What is the service desk phone extension?", "expected_sources": ["all_staff/it_acceptable_use.md"], "must_include_any": ["4400"], "role_needed": "ALL_STAFF"}
+{"id": "q08", "question": "In which cities does Halden Systems have offices?", "expected_sources": ["all_staff/company_overview.md"], "must_include_any": ["lyon"], "role_needed": "ALL_STAFF"}
+{"id": "q09", "question": "When does the monthly all-hands meeting take place?", "expected_sources": ["all_staff/company_overview.md"], "must_include_any": ["first thursday"], "role_needed": "ALL_STAFF"}
+{"id": "q10", "question": "What is the salary range for a Senior Engineer at level L3?", "expected_sources": ["hr/salary_bands_2026.md"], "must_include_any": ["60,000", "60000", "79,000"], "role_needed": "HR"}
+{"id": "q11", "question": "When are manager assessments due in the 2026 performance review cycle?", "expected_sources": ["hr/performance_review_2026.md"], "must_include_any": ["2 february", "february 2"], "role_needed": "HR"}
+{"id": "q12", "question": "Up to what percentage does the company match pension contributions?", "expected_sources": ["hr/benefits_and_payroll.md"], "must_include_any": ["5%", "5 %", "five percent"], "role_needed": "HR"}
+{"id": "q13", "question": "How do I fail over the primary Route database?", "expected_sources": ["tech/db_failover_runbook.md"], "must_include_any": ["promote"], "role_needed": "TECH"}
+{"id": "q14", "question": "What is the public API rate limit per customer?", "expected_sources": ["tech/architecture_overview.md"], "must_include_any": ["600"], "role_needed": "TECH"}
+{"id": "q15", "question": "What triggers an automatic rollback during a canary release?", "expected_sources": ["tech/release_process.md"], "must_include_any": ["1%", "25%"], "role_needed": "TECH"}
+{"id": "q16", "question": "What annual recurring revenue is targeted for 2027?", "expected_sources": ["executive/strategy_2027.md"], "must_include_any": ["40m", "40 m", "40 million"], "role_needed": "EXECUTIVE"}
+{"id": "q17", "question": "What is the indicative offer for Brightdock?", "expected_sources": ["executive/project_kestrel.md"], "must_include_any": ["22m", "22 m", "22 million"], "role_needed": "EXECUTIVE"}
+{"id": "q18", "question": "When will the board vote on Project Kestrel?", "expected_sources": ["executive/project_kestrel.md", "executive/board_minutes_2026_10.md"], "must_include_any": ["january"], "role_needed": "EXECUTIVE"}
+{"id": "q19", "question": "What was revenue in Q3 2026?", "expected_sources": ["executive/board_minutes_2026_10.md"], "must_include_any": ["7.6"], "role_needed": "EXECUTIVE"}
+{"id": "q20", "question": "What is the company policy on bringing pets to the office?", "expected_sources": [], "must_include_any": ["don't know", "do not know"], "role_needed": "ALL_STAFF"}

@@ -1,0 +1,74 @@
+"""The realm file defines who can see what, so it is guarded like code."""
+
+import json
+
+import pytest
+
+from common.config import REPO_ROOT
+
+pytestmark = pytest.mark.security
+
+REALM = json.loads((REPO_ROOT / "infra" / "keycloak" / "realm-secure-rag.json").read_text())
+APP_ROLES = {"ALL_STAFF", "HR", "TECH", "EXECUTIVE"}
+
+
+def _client(client_id):
+    return next(c for c in REALM["clients"] if c["clientId"] == client_id)
+
+
+def _users():
+    return {u["username"]: set(u["clientRoles"]["secure-rag-api"]) for u in REALM["users"]}
+
+
+def test_realm_contains_no_credentials():
+    text = json.dumps(REALM).lower()
+    assert '"credentials"' not in text, "passwords come from Key Vault, never the realm file"
+    assert '"secret"' not in text
+
+
+def test_compose_file_has_no_literal_password():
+    compose = (REPO_ROOT / "infra" / "keycloak" / "docker-compose.yml").read_text()
+    line = next(x for x in compose.splitlines() if "KC_BOOTSTRAP_ADMIN_PASSWORD:" in x)
+    assert "${KC_BOOTSTRAP_ADMIN_PASSWORD" in line
+
+
+def test_exactly_the_four_app_roles_exist():
+    roles = {r["name"] for r in REALM["roles"]["client"]["secure-rag-api"]}
+    assert roles == APP_ROLES
+
+
+def test_no_implicit_role_hierarchy():
+    # EXECUTIVE (or any role) must not silently include others: access is granted explicitly.
+    for role in REALM["roles"]["client"]["secure-rag-api"]:
+        assert role.get("composite") is False, f"{role['name']} must not be composite"
+    assert "realm" not in REALM["roles"], "app roles live on the API client only"
+
+
+def test_test_users_match_claude_md():
+    users = _users()
+    assert users["tech.engineer"] == {"ALL_STAFF", "TECH"}
+    assert users["hr.officer"] == {"ALL_STAFF", "HR"}
+    assert {"ALL_STAFF", "EXECUTIVE"} <= users["ceo"]
+    assert "HR" not in users["tech.engineer"] and "TECH" not in users["hr.officer"]
+
+
+def test_token_carries_top_level_roles_and_api_audience():
+    mappers = {
+        m["protocolMapper"]: m["config"] for m in _client("secure-rag-cli")["protocolMappers"]
+    }
+    roles = mappers["oidc-usermodel-client-role-mapper"]
+    assert roles["claim.name"] == "roles"
+    assert roles["usermodel.clientRoleMapping.clientId"] == "secure-rag-api"
+    assert roles["access.token.claim"] == "true"
+    aud = mappers["oidc-audience-mapper"]
+    assert aud["included.client.audience"] == "secure-rag-api"
+
+
+def test_api_client_cannot_issue_tokens_itself():
+    api = _client("secure-rag-api")
+    assert api["bearerOnly"] is True
+    assert not api["directAccessGrantsEnabled"] and not api["standardFlowEnabled"]
+
+
+def test_self_registration_disabled():
+    assert REALM["registrationAllowed"] is False
