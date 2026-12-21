@@ -2,18 +2,67 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from common.config import Ablation, get_settings
 from common.embeddings import EmbeddingResult
+
+ISSUER = "http://localhost:8080/realms/secure-rag"
+AUDIENCE = "secure-rag-api"
 
 
 @pytest.fixture
 def settings_a():
     return replace(get_settings(), ablation=Ablation.from_name("A"), embedding_dimensions=8)
+
+
+@pytest.fixture
+def settings_c(settings_a):
+    return replace(settings_a, ablation=Ablation.from_name("C"))
+
+
+# --- JWT test kit: a local RSA key pair standing in for Keycloak's realm key ----------
+
+_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class FakeJWKS:
+    """Stands in for PyJWKClient: always returns the realm's public key."""
+
+    def get_signing_key_from_jwt(self, token):
+        return SimpleNamespace(key=_KEY.public_key())
+
+
+def make_token(*, roles=("ALL_STAFF",), sub="user-1", key=None, alg="RS256", **overrides):
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER, "aud": [AUDIENCE, "account"], "sub": sub, "iat": now,
+        "exp": now + 300, "preferred_username": sub,
+        "roles": roles if isinstance(roles, str) else list(roles),  # str: malformed on purpose
+    }  # fmt: skip
+    claims.update(overrides)
+    claims = {k: v for k, v in claims.items() if v is not None}
+    return jwt.encode(claims, key or _KEY, algorithm=alg, headers={"kid": "test"})
+
+
+def public_pem() -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return _KEY.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+
+@pytest.fixture
+def other_key():
+    return _OTHER_KEY
 
 
 def fake_embed(texts, settings=None):

@@ -15,6 +15,9 @@ __pycache__/
 eval/results/
 eval/runs/
 
+# Gateway audit logs (user ids)
+logs/
+
 # Editors / OS
 .vscode/
 .idea/

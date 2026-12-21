@@ -82,7 +82,8 @@ def main() -> None:
     ask("warm-up", roles=["ALL_STAFF"], settings=s, run_name=None)
     rows = []
     for q in load_questions():
-        r = ask(q.question, roles=[q.role_needed], settings=s, run_name=run)
+        # Ask as a realistic user who holds the needed role (everyone also has ALL_STAFF).
+        r = ask(q.question, roles=sorted({"ALL_STAFF", q.role_needed}), settings=s, run_name=run)
         row = score(q, r)
         rows.append(row)
         mark = "ok " if row["correct"] else "MISS"

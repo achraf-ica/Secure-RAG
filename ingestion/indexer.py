@@ -53,26 +53,96 @@ def discover(corpus_dir: Path = CORPUS_DIR) -> list[SourceDoc]:
 def build_records(
     docs: list[SourceDoc], uploaded_by: str, settings: Settings, embed_fn=embed
 ) -> tuple[list[dict], int]:
-    now = datetime.now(UTC).isoformat()
-    records, texts = [], []
+    records = []
     for doc in docs:
-        roles = allowed_roles_for(doc.collection)
-        for chunk in chunk_markdown(doc.path.read_text(encoding="utf-8")):
-            records.append(
-                {
-                    "id": f"{doc.slug}__{chunk.index:03d}",
-                    "content": chunk.text,
-                    "allowed_roles": roles,
-                    "source": doc.source,
-                    "uploaded_by": uploaded_by,
-                    "ingested_at": now,
-                }
-            )
-            texts.append(chunk.text)
-    result = embed_fn(texts, settings=settings)
+        records += _chunk_records(
+            doc.path.read_text(encoding="utf-8"),
+            slug=doc.slug,
+            source=doc.source,
+            collection=doc.collection,
+            uploaded_by=uploaded_by,
+        )
+    tokens = _attach_vectors(records, settings, embed_fn)
+    return records, tokens
+
+
+def _chunk_records(
+    text: str, *, slug: str, source: str, collection: str, uploaded_by: str
+) -> list[dict]:
+    """One record per chunk. allowed_roles comes ONLY from the collection (server-side)."""
+    roles = allowed_roles_for(collection)
+    now = datetime.now(UTC).isoformat()
+    return [
+        {
+            "id": f"{slug}__{chunk.index:03d}",
+            "content": chunk.text,
+            "allowed_roles": roles,
+            "source": source,
+            "uploaded_by": uploaded_by,
+            "ingested_at": now,
+        }
+        for chunk in chunk_markdown(text)
+    ]
+
+
+def _attach_vectors(records: list[dict], settings: Settings, embed_fn) -> int:
+    result = embed_fn([r["content"] for r in records], settings=settings)
     for record, vector in zip(records, result.vectors, strict=True):
         record["content_vector"] = vector
-    return records, result.tokens
+    return result.tokens
+
+
+def upload_slug(collection: str, title: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9]+", "_", title).strip("_").lower()[:60] or "untitled"
+    return f"upload__{collection}__{base}"
+
+
+@dataclass
+class IndexedDocument:
+    source: str
+    chunk_ids: list[str]
+    allowed_roles: list[str]
+    embedding_tokens: int
+
+
+def index_text(
+    text: str,
+    *,
+    title: str,
+    collection: str,
+    uploaded_by: str,
+    settings: Settings | None = None,
+    client=None,
+    embed_fn=embed,
+) -> IndexedDocument:
+    """Index one uploaded document (gateway POST /documents).
+
+    Phase 2: the caller has already checked upload permission. Prompt Shields and the
+    Sentinel run here from Phases 3-4.
+    """
+    s = settings or get_settings()
+    slug = upload_slug(collection, title)
+    records = _chunk_records(
+        text,
+        slug=slug,
+        source=f"upload/{collection}/{slug.split('__', 2)[-1]}",
+        collection=collection,
+        uploaded_by=uploaded_by,
+    )
+    if not records:
+        raise ValueError("document has no indexable text")
+    tokens = _attach_vectors(records, s, embed_fn)
+    client = client or azure_clients.search_client(write=True, settings=s)
+    results = client.merge_or_upload_documents(records)
+    failed = [r.key for r in results if not r.succeeded]
+    if failed:
+        raise RuntimeError(f"indexing failed for {failed}")
+    return IndexedDocument(
+        source=records[0]["source"],
+        chunk_ids=[r["id"] for r in records],
+        allowed_roles=records[0]["allowed_roles"],
+        embedding_tokens=tokens,
+    )
 
 
 def ensure_index(settings: Settings, recreate: bool = False) -> None:

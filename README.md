@@ -76,7 +76,8 @@ flowchart LR
 - **The server sets document ACLs** from the uploader and target collection; client-sent
   ACLs are ignored.
 - **No implicit role hierarchy.** `ALL_STAFF`, `HR`, `TECH`, `EXECUTIVE` are independent;
-  an executive sees HR documents only if granted `HR` explicitly.
+  an executive sees HR documents only if granted `HR` explicitly. `UPLOADER` is a separate
+  permission: uploading needs it plus the target collection's role, and it grants no reads.
 - **No secrets in the repo.** Azure services authenticate with `DefaultAzureCredential`;
   the remaining secrets live in Azure Key Vault and are fetched at runtime. A gitleaks
   pre-commit hook and CI enforce it.
@@ -109,8 +110,8 @@ exact-match leak.
 |---|---|---|
 | 0 | Repo, tooling, Azure resources, Keycloak, synthetic corpus | Done |
 | 1 | Baseline naive RAG (config A), end to end | Done |
-| 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Next |
-| 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Planned |
+| 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Done |
+| 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Next |
 | 4 | Sentinel agent + quarantine | Planned |
 | 5 | Red-team agent + evaluation harness | Planned |
 | 6 | Experiments, tables, charts | Planned |
@@ -124,7 +125,12 @@ exact-match leak.
 
 The corpus is deliberately small at this stage; Phase 7 scales it up for retrieval
 tuning. Config A has no access control, so it also answers HR and executive questions for
-any user: that is the leak Phase 2 closes.
+any user.
+
+**Phase 2 (config C, RBAC pre-filter on):** the same 20 questions score identically
+(100% / 100% / 100%, p50 1.25 s), so the filter costs no quality or latency here. Against
+the live index, every chunk retrieved for the three personas across all questions and five
+role-override attack prompts was authorised, and no restricted canary reached a wrong user.
 
 ## Tech stack
 
@@ -162,6 +168,18 @@ uv run python -m ingestion.indexer --recreate
 uv run python -m query.pipeline "How many days of annual leave do I get?"
 uv run python -m eval.baseline   # results in eval/results/, per-query logs in eval/runs/
 ```
+
+**Run the gateway** (needs Keycloak running):
+
+```bash
+uv run uvicorn gateway.app:app --port 8000
+TOKEN=$(uv run python -c "from scripts.keycloak_bootstrap import user_token; print(user_token('hr.officer'))")
+curl -s localhost:8000/ask -H "Authorization: Bearer $TOKEN" \
+     -H 'content-type: application/json' -d '{"question": "What are the 2026 salary bands?"}'
+```
+
+`POST /ask {question}` and `POST /documents {collection, title, content}`. Bodies cannot
+carry roles or ACLs (extra fields are rejected); identity comes only from the token.
 
 **Tests:**
 
@@ -201,10 +219,10 @@ Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
 ## Repository layout
 
 ```
-common/      config (.env + ablation flag A–E), Azure clients, embeddings, telemetry
+common/      config (.env + ablation flag A–E), roles, Azure clients, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
 scripts/     Keycloak bootstrap, Search key import into Key Vault
-gateway/     FastAPI app, JWT dependency, routing, audit log            (Phase 2)
+gateway/     FastAPI app, JWT verification, rate limiter, audit log
 ingestion/   chunking, server-side ACLs, index schema, indexer; Shields + Sentinel later
 query/       retrieval tool, answer step, pipeline; orchestrator + critic later
 redteam/     attack generation agent                                   (Phase 5)

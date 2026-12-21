@@ -11,7 +11,8 @@
         { "name": "ALL_STAFF", "composite": false },
         { "name": "HR", "composite": false },
         { "name": "TECH", "composite": false },
-        { "name": "EXECUTIVE", "composite": false }
+        { "name": "EXECUTIVE", "composite": false },
+        { "name": "UPLOADER", "composite": false }
       ]
     }
   },
@@ -73,7 +74,7 @@
       "emailVerified": true,
       "firstName": "Test",
       "lastName": "Engineer",
-      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "TECH"] }
+      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "TECH", "UPLOADER"] }
     },
     {
       "username": "hr.officer",
@@ -82,7 +83,7 @@
       "emailVerified": true,
       "firstName": "Test",
       "lastName": "HR Officer",
-      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "HR"] }
+      "clientRoles": { "secure-rag-api": ["ALL_STAFF", "HR", "UPLOADER"] }
     },
     {
       "username": "ceo",

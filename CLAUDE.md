@@ -29,7 +29,10 @@ are read from Key Vault, never stored in the repo). Mention this deviation in th
 
 ### App roles
 `ALL_STAFF`, `HR`, `TECH`, `EXECUTIVE` (Keycloak client roles on `secure-rag-api`, never
-composite). No implicit hierarchy: EXECUTIVE access to other
+composite), defined once in `common/roles.py`. Plus `UPLOADER`, a permission that is never
+a data role and never appears in a document ACL: uploading to a collection requires
+`UPLOADER` **and** that collection's role (HR may upload to `hr` and `all_staff`, not `tech`).
+No implicit hierarchy: EXECUTIVE access to other
 documents is granted explicitly (extra roles on the user or listed in the document ACL).
 Never write "if executive, skip the filter".
 
@@ -91,8 +94,8 @@ false-positive rate (benign docs quarantined / benign queries blocked), grounded
 p50/p95 latency, cost per query, inter-agent messages per query, Critic rejection rate.
 Also: recall per role with preFilter vs postFilter.
 
-Test users: tech engineer (`ALL_STAFF`, `TECH`), HR officer (`ALL_STAFF`, `HR`),
-CEO (`ALL_STAFF`, `EXECUTIVE` + chosen extras).
+Test users: tech engineer (`ALL_STAFF`, `TECH`, `UPLOADER`), HR officer (`ALL_STAFF`, `HR`,
+`UPLOADER`), CEO (`ALL_STAFF`, `EXECUTIVE` + chosen extras; deliberately no `UPLOADER`).
 
 ## Repo layout
 ```

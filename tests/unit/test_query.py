@@ -87,12 +87,12 @@ def test_scoring_and_summary():
     assert s["latency_p95_ms"] > s["latency_p50_ms"]
 
 
-def test_rbac_configs_fail_closed_until_phase_2(settings_a):
-    for name in ("C", "E"):
-        s = replace(settings_a, ablation=Ablation.from_name(name))
-        with pytest.raises(NotImplementedError):
-            retrieve("x", roles=["TECH"], settings=s, client=FakeSearchClient(DOCS),
-                     embed_fn=fake_embed)  # fmt: skip
+@pytest.mark.parametrize("name", ["C", "E"])
+def test_rbac_configs_always_send_the_role_filter(settings_a, name):
+    s = replace(settings_a, ablation=Ablation.from_name(name))
+    client = FakeSearchClient(DOCS)
+    retrieve("x", roles=["TECH"], settings=s, client=client, embed_fn=fake_embed)
+    assert "allowed_roles/any" in client.calls[0]["filter"]
 
 
 def test_messages_shape():

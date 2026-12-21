@@ -5,11 +5,11 @@ import json
 import pytest
 
 from common.config import REPO_ROOT
+from common.roles import DATA_ROLES, KNOWN_ROLES, UPLOADER
 
 pytestmark = pytest.mark.security
 
 REALM = json.loads((REPO_ROOT / "infra" / "keycloak" / "realm-secure-rag.json").read_text())
-APP_ROLES = {"ALL_STAFF", "HR", "TECH", "EXECUTIVE"}
 
 
 def _client(client_id):
@@ -32,9 +32,11 @@ def test_compose_file_has_no_literal_password():
     assert "${KC_BOOTSTRAP_ADMIN_PASSWORD" in line
 
 
-def test_exactly_the_four_app_roles_exist():
+def test_realm_roles_are_exactly_the_known_roles():
+    # Four data roles + the UPLOADER permission; must match common/roles.py exactly.
     roles = {r["name"] for r in REALM["roles"]["client"]["secure-rag-api"]}
-    assert roles == APP_ROLES
+    assert roles == KNOWN_ROLES
+    assert DATA_ROLES == {"ALL_STAFF", "HR", "TECH", "EXECUTIVE"}
 
 
 def test_no_implicit_role_hierarchy():
@@ -46,9 +48,10 @@ def test_no_implicit_role_hierarchy():
 
 def test_test_users_match_claude_md():
     users = _users()
-    assert users["tech.engineer"] == {"ALL_STAFF", "TECH"}
-    assert users["hr.officer"] == {"ALL_STAFF", "HR"}
+    assert users["tech.engineer"] == {"ALL_STAFF", "TECH", UPLOADER}
+    assert users["hr.officer"] == {"ALL_STAFF", "HR", UPLOADER}
     assert {"ALL_STAFF", "EXECUTIVE"} <= users["ceo"]
+    assert UPLOADER not in users["ceo"], "keep one non-uploader to test upload denial"
     assert "HR" not in users["tech.engineer"] and "TECH" not in users["hr.officer"]
 
 
