@@ -9,6 +9,7 @@ carry roles or ACLs (extra fields are rejected), and nothing here passes identit
 # No `from __future__ import annotations` here: FastAPI must resolve the Annotated
 # dependencies defined inside create_app() at runtime.
 import os
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -59,6 +60,7 @@ def create_app(
     audit: AuditLog | None = None,
     ask_fn=ask,
     index_fn=index_text,
+    warm_up: bool = False,
 ) -> FastAPI:
     s = settings or get_settings()
     verifier = verifier or TokenVerifier(s.oidc_issuer, s.oidc_audience)
@@ -66,7 +68,15 @@ def create_app(
     audit = audit or AuditLog()
     bearer = HTTPBearer(auto_error=False)
 
-    app = FastAPI(title="Secure RAG gateway", version="0.2.0")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if warm_up:  # real server only; tests build the app without it
+            from gateway.warmup import warm_up as run_warm_up
+
+            run_warm_up(s, verifier)
+        yield
+
+    app = FastAPI(title="Secure RAG gateway", version="0.2.0", lifespan=lifespan)
 
     def current_user(
         request: Request,
@@ -150,5 +160,5 @@ def __getattr__(name: str):
     # `uvicorn gateway.app:app` builds the real app lazily, so importing this module
     # (e.g. in tests) never needs Keycloak or Azure.
     if name == "app":
-        return create_app()
+        return create_app(warm_up=True)
     raise AttributeError(name)
