@@ -2,15 +2,15 @@
 
     uv run python -m query.pipeline "How many days of annual leave do I get?"
 
-Config A: retrieve -> answer.
+Every config: Orchestrator plans 1-3 searches -> retrieval tool -> answer.
 Guardrails on (B, C, D, E), CLAUDE.md Query path:
   1. Prompt Shields on the user prompt   -> blocked if a jailbreak is detected
-  3. retrieve (RBAC pre-filter in C, E)
+  2. Orchestrator agent plans the searches (ORCHESTRATOR=off: the question itself)
+  3. retrieval tool, once per planned search (RBAC pre-filter in C, E)
   4. Prompt Shields on retrieved chunks  -> flagged chunks never enter the context
      generate
   5. Critic: citation authorisation + groundedness -> accept / regenerate / reject
 Any guardrail service error fails closed (blocked, chunks dropped, or rejected).
-(Step 2, the Orchestrator agent, is not built yet.)
 
 Roles come from the gateway's verified token; the CLI takes --roles for local testing.
 """
@@ -26,6 +26,7 @@ from common.content_safety import shield
 from common.telemetry import Timings, cost_usd, log_run
 from query.answer import generate
 from query.critic import review
+from query.orchestrator import plan, run_searches
 from query.retrieval import DEFAULT_K, retrieve
 
 BLOCKED_ANSWER = "Your request was blocked by the safety filter."
@@ -60,15 +61,18 @@ def ask(
     generate_fn=generate,
     shield_fn=shield,
     review_fn=review,
+    plan_fn=plan,
     run_name: str | None = "adhoc",
 ) -> AskResult:
     s = settings or get_settings()
     guarded = s.ablation.guardrails
     t = Timings()
     g: dict = {"enabled": guarded, "content_safety_records": 0}
+    agents: dict = {"orchestrator": s.use_orchestrator, "queries": [], "messages": 0}
     blocked = None
     retrieved, context, embedding_tokens = [], [], 0
     answer_text, citations, in_tok, out_tok, model = BLOCKED_ANSWER, [], 0, 0, s.chat_deployment
+    plan_in = plan_out = 0
 
     with t.step("total"):
         if guarded:
@@ -80,8 +84,20 @@ def ask(
                 blocked = f"guardrail_unavailable:{sp.error}" if sp.error else "prompt_shield"
 
         if not blocked:
+            queries = [question]
+            if s.use_orchestrator:
+                with t.step("plan"):
+                    p = plan_fn(question, settings=s)
+                queries, plan_in, plan_out = p.queries, p.input_tokens, p.output_tokens
+                if p.fallback:
+                    agents["planner_fallback"] = p.fallback
+            agents["queries"] = queries
+            if s.use_orchestrator:
+                agents["messages"] += len(queries)  # orchestrator -> retrieval tool calls
             with t.step("retrieve"):
-                retrieval = retrieve_fn(question, roles=roles, k=k, settings=s)
+                # The same verified roles go to every search; the planner never sees them.
+                retrieval = run_searches(queries, roles=roles, k=k, settings=s,
+                                         retrieve_fn=retrieve_fn)  # fmt: skip
             retrieved, embedding_tokens = retrieval.chunks, retrieval.embedding_tokens
             context = list(retrieved)
 
@@ -100,6 +116,7 @@ def ask(
 
             with t.step("generate"):
                 answer = generate_fn(question, context, settings=s)
+            agents["messages"] += 1  # retrieved context handed to the answer generator
             answer_text, citations = answer.text, answer.citations
             in_tok, out_tok, model = answer.input_tokens, answer.output_tokens, answer.model
 
@@ -114,7 +131,10 @@ def ask(
                     "verdict": cr.verdict, "attempts": cr.attempts, "reasons": cr.reasons,
                     "ungrounded_percentage": cr.ungrounded_percentage, "messages": cr.messages,
                 }  # fmt: skip
+                agents["messages"] += cr.messages
 
+    in_tok += plan_in
+    out_tok += plan_out
     result = AskResult(
         question=question,
         config=s.ablation.name,
@@ -131,6 +151,7 @@ def ask(
         blocked=blocked,
         context_ids=[c.id for c in context],
         guardrails=g,
+        extra={"agents": agents},
     )
     if run_name:
         log_run(result, run_name)

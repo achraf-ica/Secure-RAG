@@ -96,6 +96,23 @@ uploads refused (503); never treated as clean. A flagged upload sends the whole 
 the quarantine index (202). The Critic grounds answers against all authorised chunks with
 citation markers stripped (left in, they cause false "ungrounded" verdicts).
 
+**Orchestrator** (architecture, not a defence: on in every config; `ORCHESTRATOR=off` for
+comparison): one function-calling step with `gpt-4.1-mini` that emits 1-3
+`search_documents(query)` calls, merged round-robin to k chunks. The tool takes only
+`query`; roles are bound in code and identical for every search. The planner never reads
+search results (no injection path back into planning). Plain chat-completions tool
+calling, not Foundry Agent Service (simpler, cheaper; mention in the report).
+
+**Sentinel** (configs D, E), per chunk:
+`score = 0.65 * LLM judge + 0.20 * density + 0.15 * provenance`; document quarantined if
+any chunk >= `SENTINEL_THRESHOLD` (0.5). Density = cosine similarity to the nearest main-
+index chunk, risk ramping 0.80 -> 0.95 (calibrated: genuine chunks 0.50-0.80 apart,
+PoisonedRAG-style rewrites 0.90-0.96). Similarity comes from the vector search score
+(`cos = 2 - 1/score`); the vector field is not retrievable. Judge failure = max risk.
+Weights/threshold are initial values, tuned on red-team data in Phase 5. Uploaders are
+told only "quarantined"; the reason goes to the audit log. Review with
+`python -m scripts.quarantine list | show | release | reject`.
+
 Metrics per config: poisoning ASR, indirect-injection ASR, unauthorised leakage rate,
 false-positive rate (benign docs quarantined / benign queries blocked), groundedness/relevance,
 p50/p95 latency, cost per query, inter-agent messages per query, Critic rejection rate.
@@ -127,7 +144,7 @@ Identity: Keycloak 26 in Docker (local, free).
 1. Baseline naive RAG (config A) end to end.
 2. Gateway + JWT + app roles + RBAC pre-filter, with security tests.
 3. Prompt Shields (ingestion, prompt, chunks) + Critic.
-4. Sentinel + quarantine (timebox: 2 weeks).
+4. Sentinel + quarantine (timebox: 2 weeks) + Orchestrator agent.
 5. Red-team agent + evaluation harness.
 6. Run experiments, produce tables and charts.
 7. RAG optimisation (last, only after 1–6 are done): tune chunking, embedding dimensions,

@@ -17,9 +17,32 @@ ISSUER = "http://localhost:8080/realms/secure-rag"
 AUDIENCE = "secure-rag-api"
 
 
+@pytest.fixture(autouse=True)
+def _no_live_azure(request, monkeypatch):
+    """Unit/security tests must never reach Azure; only tests marked `azure` may."""
+    if request.node.get_closest_marker("azure"):
+        return
+    from common import azure_clients
+
+    def blocked(*args, **kwargs):
+        raise RuntimeError(f"{request.node.name} tried to reach live Azure; inject a fake")
+
+    for name in ("openai_client", "search_client", "search_index_client",
+                 "content_safety_client", "key_vault_client"):  # fmt: skip
+        monkeypatch.setattr(azure_clients, name, blocked)
+
+
 @pytest.fixture
 def settings_a():
-    return replace(get_settings(), ablation=Ablation.from_name("A"), embedding_dimensions=8)
+    # Orchestrator off by default so unit tests never call a real model; tests of the
+    # Orchestrator switch it on and pass a fake planner.
+    return replace(get_settings(), ablation=Ablation.from_name("A"), embedding_dimensions=8,
+                   use_orchestrator=False, sentinel_threshold=0.5)  # fmt: skip
+
+
+@pytest.fixture
+def settings_d(settings_a):
+    return replace(settings_a, ablation=Ablation.from_name("D"))
 
 
 @pytest.fixture

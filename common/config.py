@@ -64,6 +64,10 @@ class Settings:
     oidc_audience: str
     # Experiment switch
     ablation: Ablation
+    # Architecture, not a defence: the Orchestrator plans searches in every config.
+    use_orchestrator: bool = True
+    # Sentinel (configs D, E): documents scoring at or above this go to quarantine.
+    sentinel_threshold: float = 0.5
 
 
 def load_dotenv(path: Path | None = None) -> None:
@@ -98,4 +102,6 @@ def get_settings() -> Settings:
         oidc_issuer=env("OIDC_ISSUER", "http://localhost:8080/realms/secure-rag").rstrip("/"),
         oidc_audience=env("OIDC_AUDIENCE", "secure-rag-api"),
         ablation=Ablation.from_name(env("ABLATION_CONFIG", "A")),
+        use_orchestrator=env("ORCHESTRATOR", "on").strip().lower() not in ("off", "0", "false"),
+        sentinel_threshold=float(env("SENTINEL_THRESHOLD", "0.5")),
     )

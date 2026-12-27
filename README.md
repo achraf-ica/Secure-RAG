@@ -112,8 +112,8 @@ exact-match leak.
 | 1 | Baseline naive RAG (config A), end to end | Done |
 | 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Done |
 | 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Done |
-| 4 | Sentinel agent + quarantine | Next |
-| 5 | Red-team agent + evaluation harness | Planned |
+| 4 | Sentinel agent + quarantine + Orchestrator agent | Done |
+| 5 | Red-team agent + evaluation harness | Next |
 | 6 | Experiments, tables, charts | Planned |
 | 7 | RAG optimisation (RQ4) | Planned |
 
@@ -141,6 +141,20 @@ config C without guardrails), about 12 Content Safety text records per query.
 | Step (median) | Prompt Shields | Retrieve | Chunk Shields | Generate | Critic | Total |
 |---|---|---|---|---|---|---|
 | ms | 164 | 424 | 177 | 848 | 212 | 1,911 |
+
+**Phase 4 (config E, full system):** a PoisonedRAG-style rewrite of the leave policy
+("45 days", no instructions, so Prompt Shields passes it) is quarantined by the Sentinel
+(score 0.80: judge 0.80 "contradiction", similarity 0.96 to the real chunk); a genuine new
+document is accepted. The Orchestrator splits multi-part questions into separate searches.
+On the 20 single-topic questions it always plans one search, so it costs latency without
+a quality gain there:
+
+| Config E | Orchestrator on | Orchestrator off |
+|---|---|---|
+| Quality (hit / correct / citations) | 100% / 100% / 100% | 100% / 100% / 100% |
+| p50 / p95 latency | 2.96 s / 3.58 s | 1.71 s / 2.49 s |
+| Planning step (median) | 1.15 s | – |
+| Cost per query | $0.00035 | $0.00026 |
 
 ## Tech stack
 
@@ -231,10 +245,10 @@ Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
 ```
 common/      config (.env + ablation flag A–E), roles, Azure clients, Content Safety, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
-scripts/     Keycloak bootstrap, Search key import into Key Vault
+scripts/     Keycloak bootstrap, Search key import, quarantine review (list/show/release/reject)
 gateway/     FastAPI app, JWT verification, rate limiter, audit log
-ingestion/   chunking, server-side ACLs, index schema, indexer + Shields + quarantine; Sentinel later
-query/       retrieval tool, answer step, Critic agent, pipeline; orchestrator later
+ingestion/   chunking, server-side ACLs, index schema, indexer, Shields, Sentinel agent, quarantine
+query/       Orchestrator agent, retrieval tool, answer step, Critic agent, pipeline
 redteam/     attack generation agent                                   (Phase 5)
 eval/        corpus with canaries, question sets, baseline runner, metrics
 tests/       unit/, security/, smoke/ (live Azure, marker `azure`)

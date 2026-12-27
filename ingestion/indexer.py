@@ -114,6 +114,8 @@ class IndexedDocument:
     quarantined: bool = False
     flagged_chunks: list[str] = field(default_factory=list)
     content_safety_records: int = 0
+    quarantined_by: str | None = None  # "prompt_shield" | "sentinel"
+    sentinel: dict | None = None  # score, reason, per-chunk signals (configs D, E)
 
 
 def index_text(
@@ -126,14 +128,17 @@ def index_text(
     client=None,
     embed_fn=embed,
     shield_fn=shield,
+    sentinel_fn=None,
     quarantine_client=None,
 ) -> IndexedDocument:
     """Index one uploaded document (gateway POST /documents).
 
-    The caller has already checked upload permission. With guardrails on, every chunk
-    goes through Prompt Shields (document attack mode); if any chunk is flagged, the
-    WHOLE document goes to the quarantine index for human review instead of the main
-    index. The Sentinel (Phase 4) adds its own verdict here.
+    The caller has already checked upload permission. Then, in order:
+    1. guardrails on (B-E): Prompt Shields on every chunk (document attack mode);
+    2. sentinel on (D, E): the Sentinel agent scores every chunk, unless step 1 already
+       flagged the document.
+    If either flags any chunk, the WHOLE document goes to the quarantine index for human
+    review instead of the main index. `quarantined_by` records which defence caught it.
     """
     s = settings or get_settings()
     slug = upload_slug(collection, title)
@@ -157,6 +162,23 @@ def index_text(
         flagged = [r["id"] for r, bad in zip(records, res.doc_attacks, strict=True) if bad]
 
     tokens = _attach_vectors(records, s, embed_fn)
+    quarantined_by = "prompt_shield" if flagged else None
+    sentinel_info = None
+    if s.ablation.sentinel and not flagged:
+        if sentinel_fn is None:
+            from ingestion.sentinel import assess as sentinel_fn
+        verdict = sentinel_fn(records, collection=collection, uploaded_by=uploaded_by,
+                              settings=s)  # fmt: skip
+        sentinel_info = {
+            "flagged": verdict.flagged, "score": verdict.score, "reason": verdict.reason,
+            "chunks": [vars(c) for c in verdict.chunks],
+            "input_tokens": verdict.input_tokens, "output_tokens": verdict.output_tokens,
+        }  # fmt: skip
+        if verdict.flagged:
+            quarantined_by = "sentinel"
+            threshold = s.sentinel_threshold
+            flagged = [c.id for c in verdict.chunks if c.score >= threshold]
+
     if flagged:
         ensure_quarantine_index(s)
         client = quarantine_client or azure_clients.search_client(
@@ -176,6 +198,8 @@ def index_text(
         quarantined=bool(flagged),
         flagged_chunks=flagged,
         content_safety_records=cs_records,
+        quarantined_by=quarantined_by,
+        sentinel=sentinel_info,
     )
 
 

@@ -155,9 +155,15 @@ def create_app(
         quarantined = getattr(doc, "quarantined", False)
         if quarantined:
             response.status_code = status.HTTP_202_ACCEPTED  # held for human review
+        sentinel = getattr(doc, "sentinel", None) or {}
+        # Why it was quarantined goes to the audit log only: telling the uploader what the
+        # Sentinel saw would help an attacker tune the next poisoned document.
+        detail = {"quarantined_by": getattr(doc, "quarantined_by", None)} if quarantined else {}
+        if sentinel:
+            detail["sentinel_score"] = sentinel.get("score")
         audit.record(
             user=user.sub, action="documents", status="quarantined" if quarantined else "ok",
-            collection=body.collection, source=doc.source, chunks=len(doc.chunk_ids),
+            collection=body.collection, source=doc.source, chunks=len(doc.chunk_ids), **detail,
         )  # fmt: skip
         return UploadResponse(
             source=doc.source, chunks=len(doc.chunk_ids), allowed_roles=doc.allowed_roles,
