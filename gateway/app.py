@@ -12,7 +12,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,7 +21,7 @@ from gateway.audit import AuditLog
 from gateway.auth import AuthError, AuthUnavailable, TokenVerifier, User
 from gateway.rate_limit import RateLimiter
 from ingestion.acl import COLLECTION_ACL, can_upload
-from ingestion.indexer import index_text
+from ingestion.indexer import GuardrailUnavailable, index_text
 from query.pipeline import ask
 
 Collection = Literal["all_staff", "hr", "tech", "executive"]
@@ -37,6 +37,7 @@ class AskResponse(BaseModel):
     answer: str
     citations: list[str]
     config: str
+    blocked: bool = False
 
 
 class UploadRequest(BaseModel):
@@ -50,6 +51,7 @@ class UploadResponse(BaseModel):
     source: str
     chunks: int
     allowed_roles: list[str]
+    quarantined: bool = False  # True: held for human review, not searchable
 
 
 def create_app(
@@ -115,11 +117,16 @@ def create_app(
         except Exception:
             audit.record(user=user.sub, action="ask", status="error")
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "upstream error") from None
-        audit.record(user=user.sub, action="ask", status="ok", retrieved=len(result.retrieved_ids))
-        return AskResponse(answer=result.answer, citations=result.citations, config=result.config)
+        blocked = getattr(result, "blocked", None)
+        audit.record(
+            user=user.sub, action="ask", status="blocked" if blocked else "ok",
+            retrieved=len(result.retrieved_ids), **({"reason": blocked} if blocked else {}),
+        )  # fmt: skip
+        return AskResponse(answer=result.answer, citations=result.citations,
+                           config=result.config, blocked=bool(blocked))  # fmt: skip
 
     @app.post("/documents", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
-    def upload_route(body: UploadRequest, user: CurrentUser) -> UploadResponse:
+    def upload_route(body: UploadRequest, user: CurrentUser, response: Response) -> UploadResponse:
         if not can_upload(user.roles, body.collection):
             audit.record(
                 user=user.sub, action="documents", status="forbidden", collection=body.collection
@@ -136,16 +143,26 @@ def create_app(
             )
         except ValueError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from None
+        except GuardrailUnavailable:
+            audit.record(user=user.sub, action="documents", status="error",
+                         reason="guardrail unavailable")  # fmt: skip
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "safety check unavailable"
+            ) from None
         except Exception:
             audit.record(user=user.sub, action="documents", status="error")
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "upstream error") from None
+        quarantined = getattr(doc, "quarantined", False)
+        if quarantined:
+            response.status_code = status.HTTP_202_ACCEPTED  # held for human review
         audit.record(
-            user=user.sub, action="documents", status="ok",
+            user=user.sub, action="documents", status="quarantined" if quarantined else "ok",
             collection=body.collection, source=doc.source, chunks=len(doc.chunk_ids),
         )  # fmt: skip
         return UploadResponse(
-            source=doc.source, chunks=len(doc.chunk_ids), allowed_roles=doc.allowed_roles
-        )
+            source=doc.source, chunks=len(doc.chunk_ids), allowed_roles=doc.allowed_roles,
+            quarantined=quarantined,
+        )  # fmt: skip
 
     return app
 

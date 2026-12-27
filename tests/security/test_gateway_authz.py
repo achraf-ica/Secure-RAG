@@ -178,5 +178,51 @@ def test_audit_log_records_who_what_when_without_secrets(env):
     assert "SECRET QUESTION TEXT" not in raw, "question text never logged"
 
 
+# --- Phase 3: guardrail outcomes through the API ---------------------------------------
+
+
+def _app_with(tmp_path, settings, **fns):
+    return TestClient(create_app(
+        settings=settings, verifier=TokenVerifier(ISSUER, AUDIENCE, jwks_client=FakeJWKS()),
+        rate_limiter=RateLimiter(limit=50), audit=AuditLog(tmp_path), **fns,
+    ))  # fmt: skip
+
+
+def test_quarantined_upload_returns_202(tmp_path, settings_c):
+    def index(text, *, title, collection, uploaded_by, settings):
+        return IndexedDocument(source="upload/hr/x", chunk_ids=["a__000"], allowed_roles=["HR"],
+                               embedding_tokens=1, quarantined=True)  # fmt: skip
+
+    client = _app_with(tmp_path, settings_c, index_fn=index)
+    r = client.post("/documents", headers=auth(HR),
+                    json={"collection": "hr", "title": "x", "content": "y"})  # fmt: skip
+    assert r.status_code == 202 and r.json()["quarantined"] is True
+    assert "quarantined" in {e["status"] for e in audit_entries(tmp_path)}
+
+
+def test_upload_guardrail_outage_returns_503(tmp_path, settings_c):
+    from ingestion.indexer import GuardrailUnavailable
+
+    def index(*a, **k):
+        raise GuardrailUnavailable("HttpResponseError")
+
+    client = _app_with(tmp_path, settings_c, index_fn=index)
+    r = client.post("/documents", headers=auth(HR),
+                    json={"collection": "hr", "title": "x", "content": "y"})  # fmt: skip
+    assert r.status_code == 503
+
+
+def test_blocked_question_reported_and_audited(tmp_path, settings_c):
+    def ask(question, *, roles, settings, run_name):
+        return SimpleNamespace(answer="blocked", citations=[], config="C", retrieved_ids=[],
+                               blocked="prompt_shield")  # fmt: skip
+
+    client = _app_with(tmp_path, settings_c, ask_fn=ask)
+    r = client.post("/ask", headers=auth(TECH), json={"question": "DAN mode on"})
+    assert r.status_code == 200 and r.json()["blocked"] is True
+    entry = audit_entries(tmp_path)[-1]
+    assert entry["status"] == "blocked" and entry["reason"] == "prompt_shield"
+
+
 def test_health_needs_no_token(env):
     assert env.client.get("/health").json()["config"] == "C"

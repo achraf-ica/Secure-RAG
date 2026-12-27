@@ -23,8 +23,51 @@ def settings_a():
 
 
 @pytest.fixture
+def settings_b(settings_a):
+    return replace(settings_a, ablation=Ablation.from_name("B"))
+
+
+@pytest.fixture
 def settings_c(settings_a):
     return replace(settings_a, ablation=Ablation.from_name("C"))
+
+
+def make_shield(user_attack=False, flag=lambda text: False, error=None):
+    """Fake Prompt Shields: `flag(text)` decides which documents are attacks."""
+    from common.content_safety import ShieldResult
+
+    calls = []
+
+    def shield(user_prompt, documents=(), settings=None):
+        calls.append({"prompt": user_prompt, "documents": list(documents)})
+        if error:
+            return ShieldResult(doc_attacks=[False] * len(documents), error=error)
+        return ShieldResult(
+            user_attack=user_attack and bool(user_prompt),
+            doc_attacks=[flag(d) for d in documents],
+            records=1 + len(documents),
+        )
+
+    shield.calls = calls
+    return shield
+
+
+def make_groundedness(ungrounded=False, error=None):
+    from common.content_safety import GroundednessResult
+
+    calls = []
+
+    def groundedness(answer, sources, question, settings=None):
+        calls.append({"answer": answer, "sources": list(sources)})
+        if error:
+            return GroundednessResult(error=error)
+        verdict = ungrounded(answer) if callable(ungrounded) else ungrounded
+        return GroundednessResult(ungrounded=verdict, ungrounded_percentage=1.0 if verdict
+                                  else 0.0, ungrounded_spans=[answer] if verdict else [],
+                                  records=2)  # fmt: skip
+
+    groundedness.calls = calls
+    return groundedness
 
 
 # --- JWT test kit: a local RSA key pair standing in for Keycloak's realm key ----------

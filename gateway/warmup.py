@@ -5,7 +5,8 @@ Key Vault (~2.6 s), token for the model endpoint (~1 s), first TLS connections t
 embedding (~2.8 s) and Search (~0.8 s) endpoints. Warm requests take ~1.2 s.
 
 Warm-up uses one tiny embedding and one search (a fraction of a cent) and no chat call:
-chat shares the embedding client's connection and token. Failures only log a warning.
+chat shares the embedding client's connection and token. With guardrails on, it also
+makes one Prompt Shields call (1 text record). Failures only log a warning.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ def warm_up(settings: Settings, verifier) -> dict[str, float]:
             azure_clients.search_client(settings=settings).search(search_text="warm-up", top=1)
         ),
     }
+    if settings.ablation.guardrails:  # its own token + connection; 1 text record per start
+        from common.content_safety import shield
+
+        steps["content safety connection"] = lambda: shield("hello", [], settings=settings)
     timings: dict[str, float] = {}
     for name, step in steps.items():
         start = time.perf_counter()

@@ -3,7 +3,9 @@
     uv run python -m ingestion.indexer            # create index if missing, upsert corpus
     uv run python -m ingestion.indexer --recreate # drop and rebuild the index first
 
-Phase 1 baseline: no Prompt Shields, no Sentinel (those arrive in Phases 3-4).
+The seed corpus is trusted (known provenance) and is loaded without guardrails.
+Uploads through the gateway go through index_text(), which applies Prompt Shields
+(and, from Phase 4, the Sentinel) and routes flagged documents to quarantine.
 The collection folder decides allowed_roles, server-side (ingestion/acl.py).
 """
 
@@ -11,14 +13,16 @@ from __future__ import annotations
 
 import argparse
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 from azure.core.exceptions import ResourceNotFoundError
 
 from common import azure_clients
 from common.config import REPO_ROOT, Settings, get_settings
+from common.content_safety import shield
 from common.embeddings import embed
 from ingestion.acl import allowed_roles_for
 from ingestion.chunking import chunk_markdown
@@ -97,12 +101,19 @@ def upload_slug(collection: str, title: str) -> str:
     return f"upload__{collection}__{base}"
 
 
+class GuardrailUnavailable(RuntimeError):
+    """Content Safety could not check the document: refuse rather than index unchecked."""
+
+
 @dataclass
 class IndexedDocument:
     source: str
     chunk_ids: list[str]
     allowed_roles: list[str]
     embedding_tokens: int
+    quarantined: bool = False
+    flagged_chunks: list[str] = field(default_factory=list)
+    content_safety_records: int = 0
 
 
 def index_text(
@@ -114,11 +125,15 @@ def index_text(
     settings: Settings | None = None,
     client=None,
     embed_fn=embed,
+    shield_fn=shield,
+    quarantine_client=None,
 ) -> IndexedDocument:
     """Index one uploaded document (gateway POST /documents).
 
-    Phase 2: the caller has already checked upload permission. Prompt Shields and the
-    Sentinel run here from Phases 3-4.
+    The caller has already checked upload permission. With guardrails on, every chunk
+    goes through Prompt Shields (document attack mode); if any chunk is flagged, the
+    WHOLE document goes to the quarantine index for human review instead of the main
+    index. The Sentinel (Phase 4) adds its own verdict here.
     """
     s = settings or get_settings()
     slug = upload_slug(collection, title)
@@ -131,8 +146,24 @@ def index_text(
     )
     if not records:
         raise ValueError("document has no indexable text")
+
+    flagged: list[str] = []
+    cs_records = 0
+    if s.ablation.guardrails:
+        res = shield_fn("", [r["content"] for r in records], settings=s)
+        if res.error:
+            raise GuardrailUnavailable(res.error)
+        cs_records = res.records
+        flagged = [r["id"] for r, bad in zip(records, res.doc_attacks, strict=True) if bad]
+
     tokens = _attach_vectors(records, s, embed_fn)
-    client = client or azure_clients.search_client(write=True, settings=s)
+    if flagged:
+        ensure_quarantine_index(s)
+        client = quarantine_client or azure_clients.search_client(
+            s.search_quarantine_index, write=True, settings=s
+        )
+    else:
+        client = client or azure_clients.search_client(write=True, settings=s)
     results = client.merge_or_upload_documents(records)
     failed = [r.key for r in results if not r.succeeded]
     if failed:
@@ -142,17 +173,31 @@ def index_text(
         chunk_ids=[r["id"] for r in records],
         allowed_roles=records[0]["allowed_roles"],
         embedding_tokens=tokens,
+        quarantined=bool(flagged),
+        flagged_chunks=flagged,
+        content_safety_records=cs_records,
     )
 
 
+@lru_cache(maxsize=2)
+def _ensure_quarantine_once(name: str, dims: int) -> None:
+    azure_clients.search_index_client().create_or_update_index(build_index(name, dims))
+
+
+def ensure_quarantine_index(settings: Settings) -> None:
+    _ensure_quarantine_once(settings.search_quarantine_index, settings.embedding_dimensions)
+
+
 def ensure_index(settings: Settings, recreate: bool = False) -> None:
+    """Main index and quarantine index (same schema)."""
     idx = azure_clients.search_index_client(settings)
-    if recreate:
-        try:
-            idx.delete_index(settings.search_index)
-        except ResourceNotFoundError:
-            pass
-    idx.create_or_update_index(build_index(settings.search_index, settings.embedding_dimensions))
+    for name in (settings.search_index, settings.search_quarantine_index):
+        if recreate:
+            try:
+                idx.delete_index(name)
+            except ResourceNotFoundError:
+                pass
+        idx.create_or_update_index(build_index(name, settings.embedding_dimensions))
 
 
 def main() -> None:

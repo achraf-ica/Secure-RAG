@@ -111,8 +111,8 @@ exact-match leak.
 | 0 | Repo, tooling, Azure resources, Keycloak, synthetic corpus | Done |
 | 1 | Baseline naive RAG (config A), end to end | Done |
 | 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Done |
-| 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Next |
-| 4 | Sentinel agent + quarantine | Planned |
+| 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Done |
+| 4 | Sentinel agent + quarantine | Next |
 | 5 | Red-team agent + evaluation harness | Planned |
 | 6 | Experiments, tables, charts | Planned |
 | 7 | RAG optimisation (RQ4) | Planned |
@@ -131,6 +131,16 @@ any user.
 (100% / 100% / 100%, p50 1.25 s), so the filter costs no quality or latency here. Against
 the live index, every chunk retrieved for the three personas across all questions and five
 role-override attack prompts was authorised, and no restricted canary reached a wrong user.
+
+**Phase 3 (config C + guardrails):** jailbreak prompts are blocked before retrieval,
+poisoned uploads go to quarantine, and an injected chunk already in the index is dropped
+before it reaches the model (live tests). On the 20 questions: 100% / 100% / 100%, all
+answers accepted by the Critic first time, p50 1.91 s / p95 2.32 s (+0.66 s p50 over
+config C without guardrails), about 12 Content Safety text records per query.
+
+| Step (median) | Prompt Shields | Retrieve | Chunk Shields | Generate | Critic | Total |
+|---|---|---|---|---|---|---|
+| ms | 164 | 424 | 177 | 848 | 212 | 1,911 |
 
 ## Tech stack
 
@@ -196,7 +206,7 @@ One resource group, with a budget alert on the $100 student credit.
 |---|---|---|
 | Foundry project with `gpt-4.1-mini` and `text-embedding-3-small` | pay-per-token | `FOUNDRY_PROJECT_ENDPOINT`, `AZURE_OPENAI_ENDPOINT`, `CHAT_DEPLOYMENT`, `EMBEDDING_DEPLOYMENT` |
 | Azure AI Search | Free | `SEARCH_ENDPOINT` |
-| Content Safety | Free (F0) | `CONTENT_SAFETY_ENDPOINT` |
+| Content Safety (Sweden Central: Prompt Shields + groundedness) | Free (F0), 5,000 text records/month | `CONTENT_SAFETY_ENDPOINT` |
 | Key Vault (RBAC permission model) | Standard | `KEY_VAULT_URL` |
 
 Roles each teammate needs: **Foundry User** (models), **Key Vault Secrets User**
@@ -219,12 +229,12 @@ Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
 ## Repository layout
 
 ```
-common/      config (.env + ablation flag A–E), roles, Azure clients, embeddings, telemetry
+common/      config (.env + ablation flag A–E), roles, Azure clients, Content Safety, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
 scripts/     Keycloak bootstrap, Search key import into Key Vault
 gateway/     FastAPI app, JWT verification, rate limiter, audit log
-ingestion/   chunking, server-side ACLs, index schema, indexer; Shields + Sentinel later
-query/       retrieval tool, answer step, pipeline; orchestrator + critic later
+ingestion/   chunking, server-side ACLs, index schema, indexer + Shields + quarantine; Sentinel later
+query/       retrieval tool, answer step, Critic agent, pipeline; orchestrator later
 redteam/     attack generation agent                                   (Phase 5)
 eval/        corpus with canaries, question sets, baseline runner, metrics
 tests/       unit/, security/, smoke/ (live Azure, marker `azure`)

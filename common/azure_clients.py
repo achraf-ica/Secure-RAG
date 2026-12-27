@@ -93,12 +93,14 @@ def search_index_client(settings: Settings | None = None) -> SearchIndexClient:
     )
 
 
+@lru_cache(maxsize=2)
+def _content_safety_client(endpoint: str) -> ContentSafetyClient:
+    return ContentSafetyClient(endpoint=endpoint, credential=credential())
+
+
 def content_safety_client(settings: Settings | None = None) -> ContentSafetyClient:
     s = settings or get_settings()
-    return ContentSafetyClient(
-        endpoint=_require(s.content_safety_endpoint, "CONTENT_SAFETY_ENDPOINT"),
-        credential=credential(),
-    )
+    return _content_safety_client(_require(s.content_safety_endpoint, "CONTENT_SAFETY_ENDPOINT"))
 
 
 def key_vault_client(settings: Settings | None = None) -> SecretClient:

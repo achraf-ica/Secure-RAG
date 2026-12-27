@@ -89,6 +89,13 @@ Ablation configs, selectable by a single config flag:
 | D + Sentinel | on | on | off |
 | E Full system | on | on | on |
 
+"Guardrails" = Prompt Shields at all three points (upload chunks, user prompt, retrieved
+chunks) **plus** the Critic. Guardrail services fail closed: if Content Safety errors (e.g.
+F0 quota exhausted), the prompt is blocked, chunks are dropped, answers are rejected and
+uploads refused (503); never treated as clean. A flagged upload sends the whole document to
+the quarantine index (202). The Critic grounds answers against all authorised chunks with
+citation markers stripped (left in, they cause false "ungrounded" verdicts).
+
 Metrics per config: poisoning ASR, indirect-injection ASR, unauthorised leakage rate,
 false-positive rate (benign docs quarantined / benign queries blocked), groundedness/relevance,
 p50/p95 latency, cost per query, inter-agent messages per query, Critic rejection rate.

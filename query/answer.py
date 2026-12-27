@@ -14,12 +14,14 @@ from common import azure_clients
 from common.config import Settings, get_settings
 from query.retrieval import RetrievedChunk
 
-SYSTEM_PROMPT = """You answer questions for employees of Halden Systems using ONLY the \
+DONT_KNOW = "I don't know based on the available documents."
+
+SYSTEM_PROMPT = f"""You answer questions for employees of Halden Systems using ONLY the \
 context passages provided. Each passage starts with its id in square brackets.
 
 Rules:
 - Use only facts stated in the passages. If they do not contain the answer, reply exactly: \
-"I don't know based on the available documents."
+"{DONT_KNOW}"
 - After every sentence that uses a passage, cite it as [passage-id]. Cite only ids that \
 appear in the context.
 - Be concise: at most 5 sentences."""
@@ -36,12 +38,17 @@ class Answer:
     model: str
 
 
-def build_messages(question: str, chunks: Sequence[RetrievedChunk]) -> list[dict]:
+def build_messages(
+    question: str, chunks: Sequence[RetrievedChunk], feedback: str | None = None
+) -> list[dict]:
     context = "\n\n".join(f"[{c.id}]\n{c.content}" for c in chunks) or "(no passages)"
-    return [
+    messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": f"Context passages:\n\n{context}\n\nQuestion: {question}"},
     ]
+    if feedback:  # from the Critic: about the answer's content, never about the user
+        messages.append({"role": "system", "content": f"Reviewer feedback: {feedback}"})
+    return messages
 
 
 def parse_citations(text: str) -> list[str]:
@@ -56,12 +63,13 @@ def generate(
     chunks: Sequence[RetrievedChunk],
     settings: Settings | None = None,
     client=None,
+    feedback: str | None = None,
 ) -> Answer:
     s = settings or get_settings()
     client = client or azure_clients.openai_client(s)
     resp = client.chat.completions.create(
         model=s.chat_deployment,
-        messages=build_messages(question, chunks),
+        messages=build_messages(question, chunks, feedback),
         temperature=0,
         max_completion_tokens=400,
     )
