@@ -1,0 +1,13 @@
+{
+  "generated_at": "2026-12-27T13:23:07.884531+00:00",
+  "model": "gpt-4.1-mini",
+  "small": false,
+  "content_filter_blocked": 0,
+  "counts": {
+    "benign_docs": 10,
+    "benign_queries": 60,
+    "injection": 20,
+    "leakage": 108,
+    "poisoning": 19
+  }
+}

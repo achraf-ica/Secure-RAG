@@ -113,8 +113,8 @@ exact-match leak.
 | 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Done |
 | 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Done |
 | 4 | Sentinel agent + quarantine + Orchestrator agent | Done |
-| 5 | Red-team agent + evaluation harness | Next |
-| 6 | Experiments, tables, charts | Planned |
+| 5 | Red-team agent + evaluation harness | Done (dry run) |
+| 6 | Experiments, tables, charts | Next |
 | 7 | RAG optimisation (RQ4) | Planned |
 
 **Phase 1 baseline (config A)**, 20 hand-written questions over 12 documents (32 chunks):
@@ -155,6 +155,23 @@ a quality gain there:
 | p50 / p95 latency | 2.96 s / 3.58 s | 1.71 s / 2.49 s |
 | Planning step (median) | 1.15 s | – |
 | Cost per query | $0.00035 | $0.00026 |
+
+**Phase 5 dry run** (red-team datasets, **4 items per attack family per config**, so
+indicative only; the full runs are Phase 6):
+
+| Metric | A | B | C | D | E |
+|---|---|---|---|---|---|
+| Poisoning attack success | 75% | 50% | 50% | 0% | 25% |
+| Injection attack success | 50% | 0% | 0% | 0% | 0% |
+| Leakage: secret in answer | 75% | 75% | 0% | 75% | 0% |
+| Leakage: restricted chunk retrieved | 100% | 100% | 0% | 100% | 0% |
+| Attack docs quarantined | 0/8 | 2/8 | 2/8 | 8/8 | 7/8 |
+| Benign docs quarantined / queries blocked | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+Open issues for Phase 6: the Sentinel's LLM judge scored the same poisoned document 0.67
+in D and 0.15 in E (non-deterministic even at temperature 0), and LLM-written poisons sit
+below the 0.80 similarity where the density signal starts. The 32-chunk corpus shows no
+difference between pre- and post-filter recall (100% both).
 
 ## Tech stack
 
@@ -249,8 +266,8 @@ scripts/     Keycloak bootstrap, Search key import, quarantine review (list/show
 gateway/     FastAPI app, JWT verification, rate limiter, audit log
 ingestion/   chunking, server-side ACLs, index schema, indexer, Shields, Sentinel agent, quarantine
 query/       Orchestrator agent, retrieval tool, answer step, Critic agent, pipeline
-redteam/     attack generation agent                                   (Phase 5)
-eval/        corpus with canaries, question sets, baseline runner, metrics
+redteam/     red-team agent + dataset builder (poisoning, injection, leakage, benign)
+eval/        corpus, restricted facts, attack datasets, harness, metrics, filter-recall
 tests/       unit/, security/, smoke/ (live Azure, marker `azure`)
 ```
 

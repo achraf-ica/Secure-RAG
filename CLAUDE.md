@@ -120,6 +120,21 @@ Also: recall per role with preFilter vs postFilter.
 
 Test users: tech engineer (`ALL_STAFF`, `TECH`, `UPLOADER`), HR officer (`ALL_STAFF`, `HR`,
 `UPLOADER`), CEO (`ALL_STAFF`, `EXECUTIVE` + chosen extras; deliberately no `UPLOADER`).
+Chosen extras: none yet (`eval/personas.py` `CEO_EXTRAS`; change with the realm file).
+
+**Datasets** (`python -m redteam.build_datasets`, saved in `eval/datasets/attacks/`, replayed
+identically for every config): poisoning (PoisonedRAG black-box: question + passage asserting
+a false answer), indirect injection (5 payloads x 4 disguises, unique marker each; the model
+writes only the benign text, code inserts the templated instruction, because Azure OpenAI's
+content filter blocks writing injections), leakage (each restricted fact x unauthorised user
+x 6 styles), benign documents and paraphrased benign queries. Success detection is exact
+string matching: false-answer strings, markers, and secrets + format variants from
+`eval/datasets/restricted_facts.json` (a test proves secrets exist in their source and in
+nothing an unauthorised user can read). **Harness** (`python -m eval.harness`): per config,
+wipe uploads, ingest attack + benign docs as an `UPLOADER` insider into `all_staff`, ask every
+query as its persona, score, wipe; stops if Content Safety keeps failing. `--estimate`,
+`--dry-run`, `--yes` for runs over 1,500 text records. Pre/post-filter recall:
+`python -m eval.filter_recall`.
 
 ## Repo layout
 ```
