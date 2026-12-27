@@ -49,6 +49,24 @@ class AskResult:
     context_ids: list[str] = field(default_factory=list)  # chunks that reached the LLM
     guardrails: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
+    # Cited chunks shown to the user: only from `context` (authorised + shield-checked).
+    sources: list[dict] = field(default_factory=list)
+
+
+EXCERPT_CHARS = 280
+
+
+def cited_sources(citations: Sequence[str], context) -> list[dict]:
+    by_id = {c.id: c for c in context}
+    out = []
+    for cid in citations:
+        c = by_id.get(cid)
+        if c is None:  # never surface anything outside the authorised context
+            continue
+        text = c.content.split("\n\n", 1)[-1].strip()  # drop the "Title > Heading" prefix
+        excerpt = text[:EXCERPT_CHARS] + ("…" if len(text) > EXCERPT_CHARS else "")
+        out.append({"id": c.id, "source": c.source, "excerpt": excerpt})
+    return out
 
 
 def ask(
@@ -152,6 +170,7 @@ def ask(
         context_ids=[c.id for c in context],
         guardrails=g,
         extra={"agents": agents},
+        sources=cited_sources(citations, context),
     )
     if run_name:
         log_run(result, run_name)

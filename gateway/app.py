@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,11 +34,28 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
+class Source(BaseModel):
+    id: str
+    source: str
+    excerpt: str
+
+
 class AskResponse(BaseModel):
     answer: str
     citations: list[str]
     config: str
     blocked: bool = False
+    # Only chunks the answer cites, taken from the context the user was authorised to
+    # retrieve (and that passed the chunk shields): nothing new is disclosed.
+    sources: list[Source] = []
+
+
+class MeResponse(BaseModel):
+    sub: str
+    username: str
+    roles: list[str]
+    can_upload_to: list[str]
+    config: str
 
 
 class UploadRequest(BaseModel):
@@ -78,7 +96,19 @@ def create_app(
             run_warm_up(s, verifier)
         yield
 
-    app = FastAPI(title="Secure RAG gateway", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Secure RAG gateway", version="0.3.0", lifespan=lifespan)
+    # Browser frontend: allow exactly its origin(s), only the methods/headers it uses.
+    # Credentials travel as a Bearer header, never cookies, so allow_credentials stays off.
+    allowed = os.environ.get("FRONTEND_ORIGINS", "http://localhost:5173")
+    origins = [o.strip() for o in allowed.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+        allow_credentials=False,
+        max_age=600,
+    )
 
     def current_user(
         request: Request,
@@ -109,6 +139,15 @@ def create_app(
     def health() -> dict:
         return {"status": "ok", "config": s.ablation.name}
 
+    @app.get("/me", response_model=MeResponse)
+    def me(user: CurrentUser) -> MeResponse:
+        """The identity the gateway extracted from the verified token (what the UI shows)."""
+        return MeResponse(
+            sub=user.sub, username=user.username, roles=list(user.roles),
+            can_upload_to=[c for c in COLLECTION_ACL if can_upload(user.roles, c)],
+            config=s.ablation.name,
+        )  # fmt: skip
+
     @app.post("/ask", response_model=AskResponse)
     def ask_route(body: AskRequest, user: CurrentUser) -> AskResponse:
         try:
@@ -123,7 +162,8 @@ def create_app(
             retrieved=len(result.retrieved_ids), **({"reason": blocked} if blocked else {}),
         )  # fmt: skip
         return AskResponse(answer=result.answer, citations=result.citations,
-                           config=result.config, blocked=bool(blocked))  # fmt: skip
+                           config=result.config, blocked=bool(blocked),
+                           sources=getattr(result, "sources", []))  # fmt: skip
 
     @app.post("/documents", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
     def upload_route(body: UploadRequest, user: CurrentUser, response: Response) -> UploadResponse:

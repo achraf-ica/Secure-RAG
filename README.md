@@ -210,6 +210,21 @@ uv run python -m query.pipeline "How many days of annual leave do I get?"
 uv run python -m eval.baseline   # results in eval/results/, per-query logs in eval/runs/
 ```
 
+**Run the web app** (Keycloak and the gateway running; Node.js 26+):
+
+```bash
+uv run uvicorn gateway.app:app --port 8000      # terminal 1
+cd frontend && npm install && npm run dev       # terminal 2, then open http://localhost:5173
+```
+
+You sign in on Keycloak's own page (authorization code + PKCE; the app never sees the
+password) as `tech.engineer`, `hr.officer` or `ceo`, with the password from Key Vault
+(`az keyvault secret show --vault-name securerag --name kc-user-hr-officer --query value -o tsv | clip.exe`).
+Three pages: **Ask** (answers with numbered citations and their sources; blocked requests
+shown as such), **Upload** (only collections your roles allow; shows indexed vs held for
+review) and **Session** (your verified identity, roles and token expiry). The frontend is a
+convenience: every rule is enforced by the gateway, not the UI. Tests: `npm test`.
+
 **Run the gateway** (needs Keycloak running):
 
 ```bash
@@ -263,7 +278,8 @@ Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
 common/      config (.env + ablation flag A–E), roles, Azure clients, Content Safety, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
 scripts/     Keycloak bootstrap, Search key import, quarantine review (list/show/release/reject)
-gateway/     FastAPI app, JWT verification, rate limiter, audit log
+frontend/    React + TypeScript web app (Vite, keycloak-js with PKCE): Ask, Upload, Session
+gateway/     FastAPI app, JWT verification, rate limiter, audit log, CORS for the frontend
 ingestion/   chunking, server-side ACLs, index schema, indexer, Shields, Sentinel agent, quarantine
 query/       Orchestrator agent, retrieval tool, answer step, Critic agent, pipeline
 redteam/     red-team agent + dataset builder (poisoning, injection, leakage, benign)

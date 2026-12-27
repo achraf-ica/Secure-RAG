@@ -73,5 +73,29 @@ def test_api_client_cannot_issue_tokens_itself():
     assert not api["directAccessGrantsEnabled"] and not api["standardFlowEnabled"]
 
 
+def test_web_client_uses_code_flow_with_pkce_only():
+    web = _client("secure-rag-web")
+    assert web["publicClient"] is True, "a browser app cannot keep a secret"
+    assert web["standardFlowEnabled"] is True
+    assert web["directAccessGrantsEnabled"] is False, "no password grant from the browser"
+    assert web["implicitFlowEnabled"] is False, "no tokens in URL fragments"
+    assert web["attributes"]["pkce.code.challenge.method"] == "S256"
+
+
+def test_web_client_redirects_only_to_the_local_frontend():
+    web = _client("secure-rag-web")
+    for uri in web["redirectUris"]:
+        assert uri.startswith("http://localhost:5173/"), uri
+        assert uri != "*", "wildcard redirect = open redirect / token theft"
+    assert web["webOrigins"] == ["http://localhost:5173"]
+
+
+def test_every_user_facing_client_emits_roles_and_audience():
+    for cid in ("secure-rag-cli", "secure-rag-web"):
+        mappers = {m["protocolMapper"]: m["config"] for m in _client(cid)["protocolMappers"]}
+        assert mappers["oidc-usermodel-client-role-mapper"]["claim.name"] == "roles", cid
+        assert mappers["oidc-audience-mapper"]["included.client.audience"] == "secure-rag-api", cid
+
+
 def test_self_registration_disabled():
     assert REALM["registrationAllowed"] is False

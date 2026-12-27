@@ -136,11 +136,22 @@ query as its persona, score, wipe; stops if Content Safety keeps failing. `--est
 `--dry-run`, `--yes` for runs over 1,500 text records. Pre/post-filter recall:
 `python -m eval.filter_recall`.
 
+## Frontend
+`frontend/`: React + TypeScript + Vite, `npm run dev` on `http://localhost:5173` (fixed port:
+Keycloak only redirects there). Sign-in through the public Keycloak client `secure-rag-web`:
+authorization code + PKCE S256, no password or implicit grant, redirects only to localhost:5173,
+tokens kept in memory by keycloak-js. The UI is never a security boundary: it only mirrors what
+the gateway enforces (`GET /me` gives the verified roles and upload rights; collections and
+pages adapt, the server still decides). Gateway CORS allows only `FRONTEND_ORIGINS` (default
+`http://localhost:5173`), Bearer headers, no cookies. `/ask` returns `sources` = excerpts of the
+cited chunks, taken only from the user's authorised, shield-checked context.
+
 ## Repo layout
 ```
 common/      config (.env + ablation flag), keyless Azure clients
 infra/       Keycloak (docker compose + realm file)
 scripts/     operational scripts (Keycloak bootstrap)
+frontend/    React web app (Ask, Upload, Session), keycloak-js PKCE sign-in
 gateway/     FastAPI app, JWT dependency, routing, audit log
 ingestion/   Prompt Shields, Sentinel agent, quarantine, indexing
 query/       retrieval tool, orchestrator, critic
