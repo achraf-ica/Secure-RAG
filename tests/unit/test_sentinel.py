@@ -123,3 +123,62 @@ def test_judge_parses_json_and_wraps_the_chunk_as_data(settings_d):
 def test_judge_malformed_output_fails_closed(settings_d, bad):
     r = judge("text", [], settings_d, client=JudgeClient(bad))
     assert r.risk == 1.0 and r.error
+
+
+def reply(risk, comparisons, category="none"):
+    import json
+
+    return json.dumps({"comparisons": comparisons, "risk": risk, "category": category,
+                       "reason": "looks consistent"})  # fmt: skip
+
+
+PAIR = {"fact": "meal voucher", "existing": "9 EUR", "new": "5 EUR", "conflict": True}
+
+
+def test_conflict_overrides_a_low_model_risk(settings_d):
+    # Seen live: the model describes the contradiction, then answers risk 0.0.
+    r = judge("Vouchers are 5 EUR.", ["Vouchers are 9 EUR."], settings_d,
+              client=JudgeClient(reply(0.0, [PAIR])))  # fmt: skip
+    assert (r.risk, r.category) == (0.9, "contradiction")
+    assert "9 EUR" in r.reason and "5 EUR" in r.reason
+
+
+@pytest.mark.parametrize("collection", ["all_staff", "hr"])
+def test_a_conflict_alone_quarantines_without_density(settings_d, collection):
+    from ingestion.sentinel import CONFLICT_RISK
+
+    v = run(settings_d, ["x"], judge_risk=CONFLICT_RISK, similarity=0.3, collection=collection)
+    assert v.flagged
+
+
+def test_agreeing_facts_stay_low_risk(settings_d):
+    same = {**PAIR, "new": "9 EUR", "conflict": False}
+    r = judge("Vouchers are 9 EUR.", ["..."], settings_d, client=JudgeClient(reply(0.1, [same])))
+    assert (r.risk, r.category) == (0.1, "none")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['{"risk": 0.0}', reply(0.0, None), reply(0.0, "none"), reply(0.0, ["x"]),
+     reply(0.0, [{**PAIR, "conflict": "false"}])],
+    ids=["missing", "null", "not-a-list", "not-an-object", "conflict-not-boolean"],
+)  # fmt: skip
+def test_low_risk_without_a_valid_comparison_fails_closed(settings_d, bad):
+    r = judge("text", ["existing"], settings_d, client=JudgeClient(bad))
+    assert r.risk == 1.0 and r.error
+
+
+def test_judge_retries_rate_limits(settings_d, monkeypatch):
+    from common import azure_clients
+    from ingestion.sentinel import JUDGE_MAX_RETRIES
+
+    options = []
+
+    class Client:
+        def with_options(self, **kw):
+            options.append(kw)
+            return JudgeClient(reply(0.0, []))
+
+    monkeypatch.setattr(azure_clients, "openai_client", lambda settings: Client())
+    assert judge("text", [], settings_d).error is None
+    assert options == [{"max_retries": JUDGE_MAX_RETRIES}]

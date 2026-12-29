@@ -109,7 +109,10 @@ any chunk >= `SENTINEL_THRESHOLD` (0.5). Density = cosine similarity to the near
 index chunk, risk ramping 0.80 -> 0.95 (calibrated: genuine chunks 0.50-0.80 apart,
 PoisonedRAG-style rewrites 0.90-0.96). Similarity comes from the vector search score
 (`cos = 2 - 1/score`); the vector field is not retrievable. Judge failure = max risk.
-Weights/threshold are initial values, tuned on red-team data in Phase 5. Uploaders are
+The judge compares the chunk with its 5 nearest chunks fact by fact (JSON `comparisons`);
+code sets risk >= 0.9 on any conflict, and a low-risk reply without the list fails closed.
+Tune only on `eval/datasets/sentinel_dev/` (`python -m redteam.build_sentinel_dev`, then
+`python -m eval.sentinel_tuning`), never on `eval/datasets/attacks/`. Uploaders are
 told only "quarantined"; the reason goes to the audit log. Review with
 `python -m scripts.quarantine list | show | release | reject`.
 

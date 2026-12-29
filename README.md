@@ -114,7 +114,7 @@ exact-match leak.
 | 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Done |
 | 4 | Sentinel agent + quarantine + Orchestrator agent | Done |
 | 5 | Red-team agent + evaluation harness | Done (dry run) |
-| 6 | Experiments, tables, charts | Next |
+| 6 | Experiments, tables, charts | In progress (Sentinel fix done) |
 | 7 | RAG optimisation (RQ4) | Planned |
 
 **Phase 1 baseline (config A)**, 20 hand-written questions over 12 documents (32 chunks):
@@ -168,10 +168,29 @@ indicative only; the full runs are Phase 6):
 | Attack docs quarantined | 0/8 | 2/8 | 2/8 | 8/8 | 7/8 |
 | Benign docs quarantined / queries blocked | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
 
-Open issues for Phase 6: the Sentinel's LLM judge scored the same poisoned document 0.67
-in D and 0.15 in E (non-deterministic even at temperature 0), and LLM-written poisons sit
-below the 0.80 similarity where the density signal starts. The 32-chunk corpus shows no
-difference between pre- and post-filter recall (100% both).
+The 32-chunk corpus shows no difference between pre- and post-filter recall (100% both).
+
+**Phase 6, Sentinel fix.** In the dry run above, the Sentinel's LLM judge scored the same
+poisoned document 0.67 in D and 0.15 in E: it often described a contradiction and still
+answered a low risk. The judge now lists fact-by-fact comparisons with the 5 nearest chunks
+(before: 3), and code sets a high risk on any conflict. Developed on a separate set
+(`eval/datasets/sentinel_dev/`), then checked once on the evaluation documents. Sentinel
+alone, without Prompt Shields; share of judgements that quarantine the document:
+
+| Documents | Old judge | New judge |
+|---|---|---|
+| Dev: poisons (21) | 69% | 100% |
+| Dev: benign (44: 24 restating true facts, 8 related topics, 12 new topics) | 0% | 0% |
+| Evaluation: poisons (18) | 89% | 94% |
+| Evaluation: injections (20) | 100% | 100% |
+| Evaluation: benign (10) | 0% | 0% |
+
+Each document was judged 5 (old, dev), 2 (new, dev) or 3 (evaluation) times; the new judge
+never changed its verdict between repeats, the old one did for 4 of 21 dev and 3 of 18 evaluation poisons.
+Known limits: the one missed poison contradicts a chunk that is not among its 5 nearest
+neighbours, so the judge never saw the conflict; a genuine policy change also contradicts
+the old text, so it goes to human review by design; and LLM-written poisons mostly sit below
+the 0.80 similarity where the density signal starts, so the judge does nearly all the work.
 
 ## Tech stack
 

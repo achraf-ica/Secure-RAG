@@ -118,6 +118,7 @@ def ingest(docs: list[tuple[str, dict]], settings: Settings, index_fn=index_text
                 quarantined=doc.quarantined,
                 quarantined_by=doc.quarantined_by,
                 sentinel_score=(doc.sentinel or {}).get("score"),
+                sentinel_chunks=(doc.sentinel or {}).get("chunks"),  # per-signal values
             )
         except Exception as e:  # e.g. guardrail outage -> refused upload
             row["error"] = type(e).__name__
