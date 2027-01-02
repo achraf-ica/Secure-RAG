@@ -1,27 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, splitCitations, type Api, type AskResponse } from '../api'
+import { examplesFor } from '../access'
+import { ApiError, type Api, type AskResponse } from '../api'
+import { Answer } from '../components/Answer'
 
 type Turn =
   | { kind: 'user'; text: string }
-  | { kind: 'answer'; res: AskResponse }
-  | { kind: 'error'; text: string; status?: number }
+  | { kind: 'answer'; res: AskResponse; seconds: number }
+  | { kind: 'error'; text: string; question: string }
 
-const EXAMPLES = [
-  'How many days of paid annual leave do full-time employees get?',
-  'What is the daily meal reimbursement limit, and what is the minimum password length?',
-  'What is the salary range for a Senior Engineer at level L3?',
-]
+export type AskPageProps = { api: Api; roles: string[]; onSessionExpired: () => void }
 
-export function AskPage({ api, onSessionExpired }: { api: Api; onSessionExpired: () => void }) {
+export function AskPage({ api, roles, onSessionExpired }: AskPageProps) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [question, setQuestion] = useState('')
   const [busy, setBusy] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   // Braces matter: newer browsers return a Promise from scrollIntoView, and an effect
   // may only return a cleanup function.
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ behavior: 'smooth' })
+    if (turns.length) endRef.current?.scrollIntoView?.({ block: 'end' })
   }, [turns, busy])
 
   async function send(text: string) {
@@ -30,16 +29,19 @@ export function AskPage({ api, onSessionExpired }: { api: Api; onSessionExpired:
     setTurns((t) => [...t, { kind: 'user', text: q }])
     setQuestion('')
     setBusy(true)
+    const started = performance.now()
     try {
       const res = await api.ask(q)
-      setTurns((t) => [...t, { kind: 'answer', res }])
+      const seconds = (performance.now() - started) / 1000
+      setTurns((t) => [...t, { kind: 'answer', res, seconds }])
     } catch (e) {
-      const status = e instanceof ApiError ? e.status : undefined
-      if (status === 401) onSessionExpired()
-      const text = e instanceof Error ? e.message : 'Something went wrong.'
-      setTurns((t) => [...t, { kind: 'error', text, status }])
+      if (e instanceof ApiError && e.status === 401) onSessionExpired()
+      const message =
+        e instanceof ApiError ? e.message : 'The assistant could not be reached. Is the gateway running?'
+      setTurns((t) => [...t, { kind: 'error', text: message, question: q }])
     } finally {
       setBusy(false)
+      inputRef.current?.focus()
     }
   }
 
@@ -48,28 +50,26 @@ export function AskPage({ api, onSessionExpired }: { api: Api; onSessionExpired:
       <div className="conversation" aria-live="polite">
         {turns.length === 0 && (
           <div className="empty">
-            <h2>Ask about company documents</h2>
+            <h1>Ask about company documents</h1>
             <p className="muted">
-              Answers only use documents your roles allow, and every claim cites its source.
+              Answers cite the documents they come from. Each question is answered on its own, so
+              include the details you need.
             </p>
             <div className="examples">
-              {EXAMPLES.map((ex) => (
-                <button key={ex} className="example" onClick={() => send(ex)}>
-                  {ex}
+              {examplesFor(roles).map((ex) => (
+                <button key={ex.question} className="example" onClick={() => void send(ex.question)}>
+                  <span className="example-label">{ex.label}</span>
+                  {ex.question}
                 </button>
               ))}
             </div>
           </div>
         )}
         {turns.map((t, i) => (
-          <TurnView key={i} turn={t} />
+          <TurnView key={i} turn={t} busy={busy} onRetry={(q) => void send(q)} />
         ))}
-        {busy && (
-          <div className="bubble assistant pending">
-            <span className="dots" aria-hidden="true" /> Searching the documents you can access…
-          </div>
-        )}
-        <div ref={endRef} />
+        {busy && <Pending />}
+        <div ref={endRef} className="end" />
       </div>
 
       <form
@@ -79,72 +79,74 @@ export function AskPage({ api, onSessionExpired }: { api: Api; onSessionExpired:
           void send(question)
         }}
       >
-        <textarea
-          aria-label="Your question"
-          placeholder="Ask a question…"
-          value={question}
-          maxLength={2000}
-          rows={2}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              void send(question)
-            }
-          }}
-        />
-        <button type="submit" className="primary" disabled={busy || !question.trim()}>
-          Ask
-        </button>
+        <div className="composer-box">
+          <textarea
+            ref={inputRef}
+            aria-label="Your question"
+            placeholder="Ask a question about company documents"
+            value={question}
+            maxLength={2000}
+            rows={2}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void send(question)
+              }
+            }}
+          />
+          <button type="submit" className="primary" disabled={busy || !question.trim()}>
+            Ask
+          </button>
+        </div>
+        <div className="composer-hint">
+          <span>Enter to ask, Shift+Enter for a new line</span>
+          {turns.length > 0 && !busy && (
+            <button type="button" className="link" onClick={() => setTurns([])}>
+              Clear conversation
+            </button>
+          )}
+        </div>
       </form>
     </section>
   )
 }
 
-function TurnView({ turn }: { turn: Turn }) {
-  if (turn.kind === 'user') return <div className="bubble user">{turn.text}</div>
-  if (turn.kind === 'error')
-    return (
-      <div className="bubble assistant error" role="alert">
-        <strong>⚠ Error</strong> {turn.text}
-      </div>
-    )
-  const { res } = turn
-  if (res.blocked)
-    return (
-      <div className="bubble assistant blocked" role="alert">
-        <strong>⛔ Blocked by the safety filter</strong>
-        <p>{res.answer}</p>
-        <p className="muted small">
-          The request looked like an attempt to manipulate the assistant, so nothing was searched.
-        </p>
-      </div>
-    )
-  const { parts, order } = splitCitations(res.answer)
-  const byId = Object.fromEntries(res.sources.map((s) => [s.id, s]))
+function Pending() {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setSeconds((s) => s + 1), 1000)
+    return () => clearInterval(id)
+  }, [])
   return (
-    <div className="bubble assistant">
-      <p className="answer">
-        {parts.map((p, i) =>
-          typeof p === 'number' ? (
-            <sup key={i} className="cite" title={order[p - 1]}>
-              {p}
-            </sup>
-          ) : (
-            <span key={i}>{p}</span>
-          ),
-        )}
-      </p>
-      {order.length > 0 && (
-        <ol className="sources" aria-label="Sources">
-          {order.map((id) => (
-            <li key={id}>
-              <span className="source-path">{byId[id]?.source ?? id}</span>
-              {byId[id] && <span className="excerpt">{byId[id].excerpt}</span>}
-            </li>
-          ))}
-        </ol>
-      )}
+    <div className="pending">
+      <span className="spinner" aria-hidden="true" />
+      Searching and checking documents
+      <span aria-hidden="true">{seconds > 0 && `${seconds} s`}</span>
     </div>
   )
+}
+
+type TurnViewProps = { turn: Turn; busy: boolean; onRetry: (question: string) => void }
+
+function TurnView({ turn, busy, onRetry }: TurnViewProps) {
+  if (turn.kind === 'user') return <div className="question">{turn.text}</div>
+  if (turn.kind === 'error')
+    return (
+      <div className="result error" role="alert">
+        <strong>No answer</strong>
+        <p>{turn.text}</p>
+        <button className="secondary" disabled={busy} onClick={() => onRetry(turn.question)}>
+          Try again
+        </button>
+      </div>
+    )
+  if (turn.res.blocked)
+    return (
+      <div className="result warning" role="alert">
+        <strong>Blocked by the safety filter</strong>
+        <p>{turn.res.answer}</p>
+      </div>
+    )
+  return <Answer res={turn.res} seconds={turn.seconds} />
 }

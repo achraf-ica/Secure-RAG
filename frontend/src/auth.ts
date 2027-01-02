@@ -32,7 +32,3 @@ export async function getToken(): Promise<string> {
 export function signOut(): Promise<void> {
   return keycloak.logout({ redirectUri: window.location.origin })
 }
-
-export function tokenExpiry(): number | undefined {
-  return keycloak.tokenParsed?.exp
-}

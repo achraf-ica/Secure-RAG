@@ -2,6 +2,7 @@
 
     uv run python -m scripts.keycloak_bootstrap up      # start + set passwords + verify
     uv run python -m scripts.keycloak_bootstrap verify  # just check tokens/claims
+    uv run python -m scripts.keycloak_bootstrap password hr.officer  # copy to the clipboard
     uv run python -m scripts.keycloak_bootstrap down
     uv run python -m scripts.keycloak_bootstrap reset   # down + delete Keycloak's data volume
 
@@ -11,6 +12,7 @@ Missing secrets are generated once and stored in Key Vault (needs Key Vault Secr
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -24,14 +26,20 @@ from azure.core.exceptions import ResourceNotFoundError
 
 from common.azure_clients import key_vault_client
 from common.config import REPO_ROOT, get_settings
+from gateway.users import API_CLIENT, GATEWAY_CLIENT, GATEWAY_KV_NAME
 
 COMPOSE_FILE = REPO_ROOT / "infra" / "keycloak" / "docker-compose.yml"
+REALM_FILE = REPO_ROOT / "infra" / "keycloak" / "realm-secure-rag.json"
+# All the gateway may do in Keycloak: manage this realm's users (and find the API client).
+GATEWAY_RIGHTS = ("manage-users", "view-users", "view-clients")
+ADMIN_API_SCOPE = "kc-admin-api"
 ADMIN_KV_SECRET_NAME = "keycloak-admin-password"  # noqa: S105 (a Key Vault secret *name*)
 # username -> Key Vault secret name
 TEST_USERS = {
     "tech.engineer": "kc-user-tech-engineer",
     "hr.officer": "kc-user-hr-officer",
     "ceo": "kc-user-ceo",
+    "platform.admin": "kc-user-platform-admin",
 }
 TEST_CLIENT = "secure-rag-cli"
 
@@ -45,6 +53,18 @@ def get_or_create_secret(name: str) -> str:
         kv.set_secret(name, value)
         print(f"created Key Vault secret {name}")
         return value
+
+
+def copy_password(username: str) -> None:
+    """Put a test user's password on the clipboard without showing it."""
+    if username not in TEST_USERS:
+        sys.exit(f"unknown user {username!r}; choose one of: {', '.join(TEST_USERS)}")
+    clip = shutil.which("clip.exe")
+    if not clip:
+        sys.exit("clip.exe not found: this command needs WSL on Windows")
+    password = key_vault_client().get_secret(TEST_USERS[username]).value
+    subprocess.run([clip], input=password, text=True, check=True)  # noqa: S603
+    print(f"password for {username} copied to the clipboard")
 
 
 def compose(*args: str, env: dict[str, str] | None = None, capture: bool = False) -> str:
@@ -102,6 +122,69 @@ def admin_token(base: str, admin_password: str) -> str:
     return r.json()["access_token"]
 
 
+def sync_realm(base: str, realm: str, token: str) -> None:
+    """Add what the realm file has and a running Keycloak lacks (clients, roles, users).
+
+    Keycloak imports the file only when the realm does not exist yet. This adds what is
+    missing and never changes or removes anything, so no `reset` is needed.
+    """
+    wanted = json.loads(REALM_FILE.read_text(encoding="utf-8"))
+    with httpx.Client(
+        base_url=f"{base}/admin/realms/{realm}", headers={"Authorization": f"Bearer {token}"}
+    ) as kc:
+
+        def get(path: str, **params):
+            r = kc.get(path, params=params)
+            r.raise_for_status()
+            return r.json()
+
+        client_id = get("/clients", clientId=API_CLIENT)[0]["id"]
+        existing = {r["name"] for r in get(f"/clients/{client_id}/roles")}
+        for role in wanted["roles"]["client"][API_CLIENT]:
+            if role["name"] not in existing:
+                kc.post(f"/clients/{client_id}/roles", json=role).raise_for_status()
+                print(f"added role {role['name']}")
+        roles = {r["name"]: r for r in get(f"/clients/{client_id}/roles")}
+        for user in wanted["users"]:
+            if get("/users", username=user["username"], exact="true"):
+                continue
+            profile = {k: v for k, v in user.items() if k != "clientRoles"}
+            kc.post("/users", json=profile).raise_for_status()
+            user_id = get("/users", username=user["username"], exact="true")[0]["id"]
+            kc.post(
+                f"/users/{user_id}/role-mappings/clients/{client_id}",
+                json=[roles[name] for name in user["clientRoles"][API_CLIENT]],
+            ).raise_for_status()
+            print(f"added user {user['username']}")
+
+        if not get("").get("passwordPolicy"):
+            kc.put("", json={"passwordPolicy": wanted["passwordPolicy"]}).raise_for_status()
+            print("added password policy")
+        for client in wanted["clients"]:
+            if not get("/clients", clientId=client["clientId"]):
+                kc.post("/clients", json=client).raise_for_status()
+                print(f"added client {client['clientId']}")
+        connect_gateway(kc, get)
+
+
+def connect_gateway(kc: httpx.Client, get) -> None:
+    """Give the gateway's service account its secret (from Key Vault) and its few rights."""
+    client = get("/clients", clientId=GATEWAY_CLIENT)[0]
+    client["secret"] = get_or_create_secret(GATEWAY_KV_NAME)
+    kc.put(f"/clients/{client['id']}", json=client).raise_for_status()
+    account = get(f"/clients/{client['id']}/service-account-user")["id"]
+    management = get("/clients", clientId="realm-management")[0]["id"]
+    rights = [r for r in get(f"/clients/{management}/roles") if r["name"] in GATEWAY_RIGHTS]
+    path = f"/users/{account}/role-mappings/clients/{management}"
+    kc.post(path, json=rights).raise_for_status()
+    # Recent Keycloak versions accept Admin API calls only from tokens made for that API.
+    for scope in get("/client-scopes"):
+        if scope["name"] == ADMIN_API_SCOPE:
+            kc.put(
+                f"/clients/{client['id']}/default-client-scopes/{scope['id']}"
+            ).raise_for_status()
+
+
 def set_user_passwords(base: str, realm: str, token: str) -> None:
     headers = {"Authorization": f"Bearer {token}"}
     for username, secret_name in TEST_USERS.items():
@@ -155,6 +238,9 @@ def verify() -> None:
 
 def main() -> None:
     action = sys.argv[1] if len(sys.argv) > 1 else "up"
+    if action == "password":
+        copy_password(sys.argv[2] if len(sys.argv) > 2 else "")
+        return
     s = get_settings()
     base, realm = s.keycloak_url, s.oidc_issuer.rstrip("/").rsplit("/", 1)[-1]
     if action == "down":
@@ -167,7 +253,9 @@ def main() -> None:
         admin_pw = get_or_create_secret(ADMIN_KV_SECRET_NAME)
         compose("up", "-d", env={"KC_BOOTSTRAP_ADMIN_PASSWORD": admin_pw})
         wait_ready(base, realm)
-        set_user_passwords(base, realm, admin_token(base, admin_pw))
+        token = admin_token(base, admin_pw)
+        sync_realm(base, realm, token)
+        set_user_passwords(base, realm, token)
     verify()
 
 

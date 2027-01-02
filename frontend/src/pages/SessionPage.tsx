@@ -1,70 +1,82 @@
-import { useEffect, useState } from 'react'
+import { COLLECTIONS, protections } from '../access'
 import type { Me } from '../api'
 
-const ROLE_HELP: Record<string, string> = {
-  ALL_STAFF: 'company-wide documents',
-  HR: 'HR documents (pay, reviews, payroll)',
-  TECH: 'engineering documents (runbooks, architecture)',
-  EXECUTIVE: 'executive documents (strategy, board)',
-  UPLOADER: 'may upload documents (not a read permission)',
-}
-
-export function SessionPage({
-  me,
-  expiresAt,
-  onSignOut,
-}: {
-  me: Me
-  expiresAt?: number
-  onSignOut: () => void
-}) {
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now() / 1000), 1000)
-    return () => clearInterval(id)
-  }, [])
-  const left = expiresAt ? Math.max(0, Math.round(expiresAt - now)) : undefined
+export function SessionPage({ me }: { me: Me }) {
+  const active = protections(me.config)
+  const checks = active && [
+    { name: 'Guardrails', on: active.guardrails, about: 'Screen prompts and documents, and check each answer against its sources' },
+    { name: 'Access control', on: active.rbac, about: 'Search returns only documents your roles allow' },
+    { name: 'Sentinel', on: active.sentinel, about: 'Holds suspicious uploads for human review' },
+  ]
 
   return (
-    <section className="card">
-      <h2>Your session</h2>
+    <section className="page">
+      <h1>Your access</h1>
       <p className="muted">
-        This is the identity the gateway verified from your token. Your roles decide which documents
-        search can return; the AI model never sees them.
+        Signed in as <strong>{me.username}</strong>. The gateway read these roles from your verified
+        sign-in; they are never sent to the AI model.
       </p>
-      <dl className="facts">
-        <dt>User</dt>
-        <dd>{me.username}</dd>
-        <dt>Subject id</dt>
-        <dd>
-          <code>{me.sub}</code>
-        </dd>
-        <dt>Roles</dt>
-        <dd>
-          <ul className="roles">
-            {me.roles.map((r) => (
-              <li key={r}>
-                <span className="chip">{r}</span> {ROLE_HELP[r] ?? ''}
-              </li>
+
+      {me.roles.includes('ADMIN') && (
+        <p>
+          As an administrator you can review quarantined documents, manage users and read the activity log. This
+          does not let you search any collection.
+        </p>
+      )}
+
+      {active && !active.rbac && (
+        <div className="result warning" role="status">
+          <strong>Access control is off in this configuration</strong>
+          <p>Search can return documents outside your roles. Use it for experiments only.</p>
+        </div>
+      )}
+
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Collection</th>
+              <th scope="col">Your role allows reading</th>
+              <th scope="col">You can upload</th>
+            </tr>
+          </thead>
+          <tbody>
+            {COLLECTIONS.map((c) => (
+              <tr key={c.id}>
+                <th scope="row">
+                  {c.label}
+                  <span className="muted">{c.about}</span>
+                </th>
+                <Mark yes={me.roles.includes(c.role)} />
+                <Mark yes={me.can_upload_to.includes(c.id)} />
+              </tr>
             ))}
-          </ul>
-        </dd>
-        <dt>Can upload to</dt>
-        <dd>{me.can_upload_to.length ? me.can_upload_to.join(', ') : 'nothing'}</dd>
-        <dt>Access token</dt>
-        <dd>
-          {left === undefined
-            ? 'unknown'
-            : `expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} (renewed automatically)`}
-        </dd>
-        <dt>System configuration</dt>
-        <dd>
-          <span className="chip">{me.config}</span>
-        </dd>
-      </dl>
-      <button className="secondary" onClick={onSignOut}>
-        Sign out
-      </button>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Protections</h2>
+      <p className="muted">
+        Configuration {me.config}
+        {active && `: ${active.name}`}
+      </p>
+      {checks && (
+        <ul className="checks">
+          {checks.map((c) => (
+            <li key={c.name}>
+              <span className={c.on ? 'state on' : 'state'}>{c.on ? 'On' : 'Off'}</span>
+              <span>
+                <strong>{c.name}</strong>
+                <span className="muted">{c.about}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
+}
+
+function Mark({ yes }: { yes: boolean }) {
+  return <td className={yes ? 'yes' : 'no'}>{yes ? '✓ Yes' : 'No'}</td>
 }

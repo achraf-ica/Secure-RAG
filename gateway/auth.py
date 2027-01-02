@@ -30,6 +30,7 @@ class User:
     sub: str
     username: str
     roles: tuple[str, ...]
+    issued_at: float = 0.0
 
 
 class TokenVerifier:
@@ -75,4 +76,5 @@ class TokenVerifier:
             sub=claims["sub"],
             username=str(claims.get("preferred_username", claims["sub"])),
             roles=tuple(sorted(set(roles) & KNOWN_ROLES)),
+            issued_at=float(claims["iat"]),
         )

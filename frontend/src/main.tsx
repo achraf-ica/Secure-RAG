@@ -2,7 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createApi } from './api'
 import { App } from './App'
-import { getToken, initAuth, keycloak, signOut, tokenExpiry } from './auth'
+import { getToken, initAuth, keycloak, signOut } from './auth'
 import { config } from './config'
 import './index.css'
 
@@ -17,16 +17,15 @@ initAuth()
           api={api}
           onSignOut={() => void signOut()}
           onSessionExpired={() => void keycloak.login()}
-          tokenExpiry={tokenExpiry}
         />
       </StrictMode>,
     )
   })
   .catch(() => {
     root.render(
-      <div className="center card error" role="alert">
-        <h2>Cannot reach the sign-in service</h2>
-        <p>Is Keycloak running on port 8080?</p>
+      <div className="center" role="alert">
+        <h1>Cannot reach the sign-in service</h1>
+        <p className="muted">Check that Keycloak is running on port 8080, then reload this page.</p>
       </div>,
     )
   })

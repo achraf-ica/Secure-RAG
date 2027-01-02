@@ -5,6 +5,7 @@
   "accessTokenLifespan": 300,
   "bruteForceProtected": true,
   "registrationAllowed": false,
+  "passwordPolicy": "length(12) and notUsername(undefined)",
   "roles": {
     "client": {
       "secure-rag-api": [
@@ -12,11 +13,22 @@
         { "name": "HR", "composite": false },
         { "name": "TECH", "composite": false },
         { "name": "EXECUTIVE", "composite": false },
-        { "name": "UPLOADER", "composite": false }
+        { "name": "UPLOADER", "composite": false },
+        { "name": "ADMIN", "composite": false }
       ]
     }
   },
   "clients": [
+    {
+      "clientId": "secure-rag-gateway",
+      "name": "Gateway service account: user administration only (rights and secret set by keycloak_bootstrap)",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    },
     {
       "clientId": "secure-rag-api",
       "name": "Secure RAG gateway (token audience, holds the app roles)",
@@ -138,6 +150,15 @@
       "firstName": "Test",
       "lastName": "CEO",
       "clientRoles": { "secure-rag-api": ["ALL_STAFF", "EXECUTIVE"] }
+    },
+    {
+      "username": "platform.admin",
+      "enabled": true,
+      "email": "platform.admin@example.com",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Administrator",
+      "clientRoles": { "secure-rag-api": ["ADMIN"] }
     }
   ]
 }

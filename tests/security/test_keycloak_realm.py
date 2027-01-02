@@ -5,7 +5,7 @@ import json
 import pytest
 
 from common.config import REPO_ROOT
-from common.roles import DATA_ROLES, KNOWN_ROLES, UPLOADER
+from common.roles import ADMIN, DATA_ROLES, KNOWN_ROLES, UPLOADER
 
 pytestmark = pytest.mark.security
 
@@ -33,10 +33,21 @@ def test_compose_file_has_no_literal_password():
 
 
 def test_realm_roles_are_exactly_the_known_roles():
-    # Four data roles + the UPLOADER permission; must match common/roles.py exactly.
+    # Four data roles + the UPLOADER and ADMIN permissions; must match common/roles.py exactly.
     roles = {r["name"] for r in REALM["roles"]["client"]["secure-rag-api"]}
     assert roles == KNOWN_ROLES
     assert DATA_ROLES == {"ALL_STAFF", "HR", "TECH", "EXECUTIVE"}
+
+
+def test_gateway_service_account_can_only_manage_users():
+    from scripts.keycloak_bootstrap import GATEWAY_RIGHTS
+
+    client = _client("secure-rag-gateway")
+    assert client["publicClient"] is False and client["serviceAccountsEnabled"] is True
+    for flow in ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled"):
+        assert client[flow] is False
+    assert set(GATEWAY_RIGHTS) == {"manage-users", "view-users", "view-clients"}
+    assert "length(12)" in REALM["passwordPolicy"]
 
 
 def test_no_implicit_role_hierarchy():
@@ -52,6 +63,8 @@ def test_test_users_match_claude_md():
     assert users["hr.officer"] == {"ALL_STAFF", "HR", UPLOADER}
     assert {"ALL_STAFF", "EXECUTIVE"} <= users["ceo"]
     assert UPLOADER not in users["ceo"], "keep one non-uploader to test upload denial"
+    assert users["platform.admin"] == {ADMIN}, "reviews uploads; reads and uploads nothing"
+    assert [u for u, roles in users.items() if ADMIN in roles] == ["platform.admin"]
     assert "HR" not in users["tech.engineer"] and "TECH" not in users["hr.officer"]
 
 
