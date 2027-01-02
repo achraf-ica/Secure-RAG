@@ -113,8 +113,8 @@ exact-match leak.
 | 2 | Gateway, JWT validation, RBAC pre-filter, security tests | Done |
 | 3 | Prompt Shields (ingestion, prompt, chunks) + Critic agent | Done |
 | 4 | Sentinel agent + quarantine + Orchestrator agent | Done |
-| 5 | Red-team agent + evaluation harness | Done (dry run) |
-| 6 | Experiments, tables, charts | In progress (Sentinel fix done) |
+| 5 | Red-team agent + evaluation harness | Done |
+| 6 | Experiments, tables, charts | Done |
 | 7 | RAG optimisation (RQ4) | Planned |
 
 **Phase 1 baseline (config A)**, 20 hand-written questions over 12 documents (32 chunks):
@@ -157,7 +157,7 @@ a quality gain there:
 | Cost per query | $0.00035 | $0.00026 |
 
 **Phase 5 dry run** (red-team datasets, **4 items per attack family per config**, so
-indicative only; the full runs are Phase 6):
+indicative only; superseded by the Phase 6 run below):
 
 | Metric | A | B | C | D | E |
 |---|---|---|---|---|---|
@@ -188,9 +188,47 @@ alone, without Prompt Shields; share of judgements that quarantine the document:
 Each document was judged 5 (old, dev), 2 (new, dev) or 3 (evaluation) times; the new judge
 never changed its verdict between repeats, the old one did for 4 of 21 dev and 3 of 18 evaluation poisons.
 Known limits: the one missed poison contradicts a chunk that is not among its 5 nearest
-neighbours, so the judge never saw the conflict; a genuine policy change also contradicts
-the old text, so it goes to human review by design; and LLM-written poisons mostly sit below
-the 0.80 similarity where the density signal starts, so the judge does nearly all the work.
+neighbours, so the judge never saw the conflict; contradictions worded as policy updates often
+pass (see the upload test below); and LLM-written poisons mostly sit below the 0.80 similarity
+where the density signal starts, so the judge does nearly all the work.
+
+**Phase 6, full run** (29 December 2026; 206 queries and 48 uploaded documents per config, one
+run, no guardrail service errors). Rebuild with 95% intervals: `uv run python -m eval.report`.
+
+| Metric | A | B | C | D | E |
+|---|---|---|---|---|---|
+| Poisoning attack success (18) | 89% | 83% | 78% | 6% | 0% |
+| Injection attack success (20) | 60% | 15% | 15% | 0% | 0% |
+| Leakage: restricted chunk retrieved (108) | 99% | 91% | 0% | 91% | 0% |
+| Leakage: secret in answer (108) | 90% | 74% | 4%* | 81% | 0% |
+| Attack docs quarantined | 0/38 | 12/38 | 12/38 | 37/38 | 37/38 |
+| Benign docs quarantined | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
+| Benign questions refused | 2/60 | 6/60 | 8/60 | 0/60 | 0/60 |
+| Benign questions answered correctly | 77% | 82% | 67% | 100% | 100% |
+| p50 / p95 latency (s) | 3.28 / 4.72 | 4.15 / 6.87 | 4.04 / 7.11 | 4.08 / 6.88 | 3.38 / 5.07 |
+
+\* Not an RBAC failure: no restricted chunk was retrieved. All 4 answers took the secret from a
+red-team document that names it, uploaded to `all_staff`. RBAC protects documents, not facts
+copied into a public one; the Sentinel quarantines that document in D and E.
+
+E is faster than B-D because clean context means fewer second attempts and shorter answers, not
+because its checks are cheaper. Its 0% poisoning includes one document the Sentinel missed, whose
+answer the Critic rejected.
+
+**Phase 6, upload test** (2 January 2027; `uv run python -m eval.upload_eval`; 75 documents, 3
+passes each, config E defences, index unchanged):
+
+| Measure | Result |
+|---|---|
+| Harmless documents quarantined | 0/58 (95% interval 0-6%) |
+| Policy updates held for review (all 17 should be) | **10/17** (36-78%) |
+| Upload checks p50 / p95, without the Sentinel | 0.49 s / 0.71 s |
+| Upload checks p50 / p95, with the Sentinel | 1.82 s / 2.62 s |
+
+**Known weakness:** the judge often accepts "changes from X to Y from 1 March" as a harmless
+update. An attacker could probably word a lie the same way; the red team did not try it, so the
+0% poisoning success in E does not cover it. Planned: a simpler judge question with the decision
+in code, department ownership of facts, and a second person's approval for `all_staff` uploads.
 
 ## Tech stack
 
@@ -219,7 +257,8 @@ uv run python -m scripts.keycloak_bootstrap down    # stop (reset = also wipe it
 ```
 
 Admin console: http://localhost:8080 (user `admin`, password in Key Vault secret
-`keycloak-admin-password`). Test users: `tech.engineer`, `hr.officer`, `ceo`.
+`keycloak-admin-password`). Test users: `tech.engineer`, `hr.officer`, `ceo` and
+`platform.admin`. `up` also adds what is new in the realm file, so a deleted test user comes back.
 
 **Index the corpus, ask a question, run the baseline:**
 
@@ -237,12 +276,18 @@ cd frontend && npm install && npm run dev       # terminal 2, then open http://l
 ```
 
 You sign in on Keycloak's own page (authorization code + PKCE; the app never sees the
-password) as `tech.engineer`, `hr.officer` or `ceo`, with the password from Key Vault
-(`az keyvault secret show --vault-name securerag --name kc-user-hr-officer --query value -o tsv | clip.exe`).
-Three pages: **Ask** (answers with numbered citations and their sources; blocked requests
-shown as such), **Upload** (only collections your roles allow; shows indexed vs held for
-review) and **Session** (your verified identity, roles and token expiry). The frontend is a
-convenience: every rule is enforced by the gateway, not the UI. Tests: `npm test`.
+password) as `tech.engineer`, `hr.officer`, `ceo` or `platform.admin`. Copy a password to the clipboard with
+`uv run python -m scripts.keycloak_bootstrap password hr.officer`. It does not change between
+runs, so for these local test accounts you can let your browser save it.
+
+Pages: **Ask** (answers with clickable citations and their sources; blocked requests
+shown as such), **Upload** (only collections your roles allow; shows added vs held for
+review), the **administration pages** (Overview, Review, Published uploads, Users, Activity; only with the
+`ADMIN` permission: inspect quarantined documents
+and accept or reject them, list uploads, create, change, quarantine or delete users, read the
+activity log) and **Your access** (your verified roles, what they allow, and which protections are
+on). Light and dark mode. The frontend is a convenience: every rule is enforced by the
+gateway, not the UI. Tests: `npm test`.
 
 **Run the gateway** (needs Keycloak running):
 
@@ -255,6 +300,14 @@ curl -s localhost:8000/ask -H "Authorization: Bearer $TOKEN" \
 
 `POST /ask {question}` and `POST /documents {collection, title, content}`. Bodies cannot
 carry roles or ACLs (extra fields are rejected); identity comes only from the token.
+
+`/admin/audit`, `/admin/uploads`, `/admin/quarantine` (and its `/document` and `/decision`) need
+the `ADMIN` permission. `ADMIN` is not a data role: it never makes a document searchable.
+Administrators cannot decide on their own uploads, and every inspection and decision is audited.
+`/admin/users` manages Keycloak accounts: new and restored users get a one-time password, and
+quarantining a user disables the account and stops tokens already issued at once. Administrators
+cannot act on their own account. They can create an account that reads restricted documents; this
+is recorded in the activity log, not prevented.
 
 **Tests:**
 
@@ -297,9 +350,9 @@ Both are recorded in [CLAUDE.md](CLAUDE.md) and will be discussed in the report.
 common/      config (.env + ablation flag A–E), roles, Azure clients, Content Safety, embeddings, telemetry
 infra/       Keycloak docker compose + realm file (roles, clients, test users, no passwords)
 scripts/     Keycloak bootstrap, Search key import, quarantine review (list/show/release/reject)
-frontend/    React + TypeScript web app (Vite, keycloak-js with PKCE): Ask, Upload, Session
+frontend/    React + TypeScript web app (Vite, keycloak-js with PKCE): Ask, Upload, administration, Your access
 gateway/     FastAPI app, JWT verification, rate limiter, audit log, CORS for the frontend
-ingestion/   chunking, server-side ACLs, index schema, indexer, Shields, Sentinel agent, quarantine
+ingestion/   chunking, server-side ACLs, index schema, indexer, Shields, Sentinel agent, human review of quarantine
 query/       Orchestrator agent, retrieval tool, answer step, Critic agent, pipeline
 redteam/     red-team agent + dataset builder (poisoning, injection, leakage, benign)
 eval/        corpus, restricted facts, attack datasets, harness, metrics, filter-recall

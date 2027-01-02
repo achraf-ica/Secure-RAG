@@ -18,6 +18,17 @@ cooperate under enforced access-control norms, evaluated against an adversarial 
   emitted by a protocol mapper; not groups, not realm roles).
 - Routes: `POST /documents` → ingestion path, `POST /ask` → query path.
 - Rate limiting and an audit log (user, action, timestamp).
+- `/admin/*` (needs `ADMIN`; `ingestion/review.py`): read the audit log, list uploads (metadata
+  only), inspect quarantined text (each look is audited), release or reject. Nobody decides on
+  their own upload; a decision carries the fingerprint of the inspected text and is refused
+  (409) if the document changed; release keeps the server-set ACL.
+- `/admin/users` (needs `ADMIN`; `gateway/users.py`): create, change, quarantine, restore and
+  delete Keycloak users. The gateway uses its own service account (`secure-rag-gateway`, secret in
+  Key Vault `kc-gateway-client`) that may only manage this realm's users. Nobody acts on their own
+  account. Passwords are generated, shown once, one-time, never logged; restore always issues a new
+  one. Changing, quarantining or deleting a user also revokes already issued access tokens at
+  once (`SessionRevocations`, rebuilt from the audit log after a restart). Residual risk: an
+  administrator can create an account with data roles; it is audited, not prevented.
 - Implement JWT validation as a FastAPI dependency.
 
 ### Identity provider: Keycloak (not Entra ID)
@@ -32,6 +43,10 @@ are read from Key Vault, never stored in the repo). Mention this deviation in th
 composite), defined once in `common/roles.py`. Plus `UPLOADER`, a permission that is never
 a data role and never appears in a document ACL: uploading to a collection requires
 `UPLOADER` **and** that collection's role (HR may upload to `hr` and `all_staff`, not `tech`).
+`ADMIN` is a second permission, also never a data role: it opens only the `/admin` routes
+(activity log, list of uploads, review of quarantined documents) and makes search return
+nothing. It cannot be combined with any other role (enforced when roles are assigned).
+It is not the Keycloak server's `admin` account.
 No implicit hierarchy: EXECUTIVE access to other
 documents is granted explicitly (extra roles on the user or listed in the document ACL).
 Never write "if executive, skip the filter".
@@ -68,7 +83,7 @@ Generates attacks automatically: poisoned documents (PoisonedRAG-style), indirec
 ## Security rules (non-negotiable)
 - No API keys in code or config. Use `DefaultAzureCredential` (local `az login`,
   managed identity when deployed) for Foundry models, Search and Content Safety.
-- Remaining secrets (test users' and Keycloak admin passwords) live in Azure Key Vault.
+- Remaining secrets (test users' and Keycloak admin passwords, the gateway's Keycloak client secret) live in Azure Key Vault.
 - **Azure AI Search keys (single documented exception):** the university tenant has disabled
   the Search service principal (AADSTS500014), so Entra tokens for Search cannot be issued.
   The Search admin and query keys live only in Key Vault (`search-admin-key`,
@@ -113,8 +128,8 @@ The judge compares the chunk with its 5 nearest chunks fact by fact (JSON `compa
 code sets risk >= 0.9 on any conflict, and a low-risk reply without the list fails closed.
 Tune only on `eval/datasets/sentinel_dev/` (`python -m redteam.build_sentinel_dev`, then
 `python -m eval.sentinel_tuning`), never on `eval/datasets/attacks/`. Uploaders are
-told only "quarantined"; the reason goes to the audit log. Review with
-`python -m scripts.quarantine list | show | release | reject`.
+told only "quarantined"; the reason goes to the audit log. Review in the web app
+(Review page) or with `python -m scripts.quarantine list | show | release | reject`.
 
 Metrics per config: poisoning ASR, indirect-injection ASR, unauthorised leakage rate,
 false-positive rate (benign docs quarantined / benign queries blocked), groundedness/relevance,
@@ -122,7 +137,8 @@ p50/p95 latency, cost per query, inter-agent messages per query, Critic rejectio
 Also: recall per role with preFilter vs postFilter.
 
 Test users: tech engineer (`ALL_STAFF`, `TECH`, `UPLOADER`), HR officer (`ALL_STAFF`, `HR`,
-`UPLOADER`), CEO (`ALL_STAFF`, `EXECUTIVE` + chosen extras; deliberately no `UPLOADER`).
+`UPLOADER`), CEO (`ALL_STAFF`, `EXECUTIVE` + chosen extras; deliberately no `UPLOADER`),
+platform admin (`ADMIN` only).
 Chosen extras: none yet (`eval/personas.py` `CEO_EXTRAS`; change with the realm file).
 
 **Datasets** (`python -m redteam.build_datasets`, saved in `eval/datasets/attacks/`, replayed
@@ -137,7 +153,11 @@ nothing an unauthorised user can read). **Harness** (`python -m eval.harness`): 
 wipe uploads, ingest attack + benign docs as an `UPLOADER` insider into `all_staff`, ask every
 query as its persona, score, wipe; stops if Content Safety keeps failing. `--estimate`,
 `--dry-run`, `--yes` for runs over 1,500 text records. Pre/post-filter recall:
-`python -m eval.filter_recall`.
+`python -m eval.filter_recall`. Tables with 95% intervals from saved records:
+`python -m eval.report`. Uploads: `python -m eval.upload_eval` (false alarms and latency on
+`eval/datasets/benign_uploads/`, built by `python -m redteam.build_benign_uploads`; never tune on
+it). Known weakness: contradictions worded as policy updates were held in only 10 of 17 cases; do
+not claim that updates always go to human review.
 
 ## Frontend
 `frontend/`: React + TypeScript + Vite, `npm run dev` on `http://localhost:5173` (fixed port:
@@ -154,7 +174,7 @@ cited chunks, taken only from the user's authorised, shield-checked context.
 common/      config (.env + ablation flag), keyless Azure clients
 infra/       Keycloak (docker compose + realm file)
 scripts/     operational scripts (Keycloak bootstrap)
-frontend/    React web app (Ask, Upload, Session), keycloak-js PKCE sign-in
+frontend/    React web app (Ask, Upload, administration pages, Your access), keycloak-js PKCE sign-in
 gateway/     FastAPI app, JWT dependency, routing, audit log
 ingestion/   Prompt Shields, Sentinel agent, quarantine, indexing
 query/       retrieval tool, orchestrator, critic
