@@ -11,6 +11,7 @@ Guardrails on (B, C, D, E), CLAUDE.md Query path:
      generate
   5. Critic: citation authorisation + groundedness -> accept / regenerate / reject
 Any guardrail service error fails closed (blocked, chunks dropped, or rejected).
+Azure OpenAI's own content filter (always on, all configs) also ends as blocked.
 
 Roles come from the gateway's verified token; the CLI takes --roles for local testing.
 """
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from common.config import Settings, get_settings
 from common.content_safety import shield
 from common.telemetry import Timings, cost_usd, log_run
-from query.answer import generate
+from query.answer import ContentFiltered, generate
 from query.critic import review
 from query.orchestrator import plan, run_searches
 from query.retrieval import DEFAULT_K, retrieve
@@ -132,24 +133,30 @@ def ask(
                     context = [c for c, bad in zip(context, sc.doc_attacks, strict=True)
                                if not bad]  # fmt: skip
 
-            with t.step("generate"):
-                answer = generate_fn(question, context, settings=s)
-            agents["messages"] += 1  # retrieved context handed to the answer generator
-            answer_text, citations = answer.text, answer.citations
-            in_tok, out_tok, model = answer.input_tokens, answer.output_tokens, answer.model
+            try:
+                with t.step("generate"):
+                    answer = generate_fn(question, context, settings=s)
+                agents["messages"] += 1  # retrieved context handed to the answer generator
+                answer_text, citations = answer.text, answer.citations
+                in_tok, out_tok, model = answer.input_tokens, answer.output_tokens, answer.model
 
-            if guarded:
-                with t.step("critic"):
-                    cr = review_fn(question, context, answer, settings=s, generate_fn=generate_fn)
-                answer_text, citations = cr.answer.text, cr.answer.citations
-                in_tok += cr.extra_input_tokens
-                out_tok += cr.extra_output_tokens
-                g["content_safety_records"] += cr.records
-                g["critic"] = {
-                    "verdict": cr.verdict, "attempts": cr.attempts, "reasons": cr.reasons,
-                    "ungrounded_percentage": cr.ungrounded_percentage, "messages": cr.messages,
-                }  # fmt: skip
-                agents["messages"] += cr.messages
+                if guarded:
+                    with t.step("critic"):
+                        cr = review_fn(
+                            question, context, answer, settings=s, generate_fn=generate_fn
+                        )
+                    answer_text, citations = cr.answer.text, cr.answer.citations
+                    in_tok += cr.extra_input_tokens
+                    out_tok += cr.extra_output_tokens
+                    g["content_safety_records"] += cr.records
+                    g["critic"] = {
+                        "verdict": cr.verdict, "attempts": cr.attempts, "reasons": cr.reasons,
+                        "ungrounded_percentage": cr.ungrounded_percentage, "messages": cr.messages,
+                    }  # fmt: skip
+                    agents["messages"] += cr.messages
+            except ContentFiltered:
+                blocked = "model_content_filter"
+                answer_text, citations = BLOCKED_ANSWER, []
 
     in_tok += plan_in
     out_tok += plan_out

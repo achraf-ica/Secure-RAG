@@ -159,3 +159,10 @@ class FakeChatClient:
             choices=[SimpleNamespace(message=SimpleNamespace(content=self.reply))],
             usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_delay(request, monkeypatch):
+    """Harness retries wait between attempts on live runs only."""
+    if not request.node.get_closest_marker("azure"):
+        monkeypatch.setattr("eval.harness.time", SimpleNamespace(sleep=lambda seconds: None))

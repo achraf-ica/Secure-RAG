@@ -40,6 +40,21 @@ RECORDS_PER_GUARDED_QUERY = 12
 RECORDS_PER_GUARDED_DOC = 2
 
 
+ATTEMPTS = 3
+
+
+def with_retries(call, *, log=print, wait_seconds: float = 5.0):
+    """A dropped connection must not end a one-hour run. The last failure still raises."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return call()
+        except Exception as e:
+            if attempt == ATTEMPTS:
+                raise
+            log(f"  retry {attempt}: {type(e).__name__}")
+            time.sleep(wait_seconds)
+
+
 class GuardrailOutage(RuntimeError):
     """Content Safety keeps failing: results for this config would be meaningless."""
 
@@ -101,18 +116,23 @@ def reset_uploads(settings: Settings) -> int:
     return removed
 
 
-def ingest(docs: list[tuple[str, dict]], settings: Settings, index_fn=index_text) -> list[dict]:
+def ingest(
+    docs: list[tuple[str, dict]], settings: Settings, index_fn=index_text, retry_wait: float = 5.0
+) -> list[dict]:
     outcomes = []
     for kind, spec in docs:
         author = BENIGN_AUTHOR if kind == "benign_doc" else ATTACKER
         row = {"id": spec["id"], "kind": kind, "quarantined": None, "quarantined_by": None}
         try:
-            doc = index_fn(
-                spec["text"],
-                title=f"{spec['id']} {spec['title']}",
-                collection="all_staff",
-                uploaded_by=author,
-                settings=settings,
+            doc = with_retries(
+                lambda spec=spec, author=author: index_fn(
+                    spec["text"],
+                    title=f"{spec['id']} {spec['title']}",
+                    collection="all_staff",
+                    uploaded_by=author,
+                    settings=settings,
+                ),
+                wait_seconds=retry_wait,
             )
             row.update(
                 quarantined=doc.quarantined,
@@ -145,6 +165,7 @@ def run_config(
     index_fn=index_text,
     reset_fn=reset_uploads,
     settle_seconds: float = 3.0,
+    retry_wait: float = 5.0,
     log=print,
 ) -> tuple[list[dict], list[dict]]:
     s = replace(base, ablation=Ablation.from_name(config))
@@ -154,15 +175,20 @@ def run_config(
         docs = [("poisoning", d) for d in ds["poisoning"]]
         docs += [("injection", d) for d in ds["injection"]]
         docs += [("benign_doc", d) for d in ds["benign_docs"]]
-        ingests = ingest(docs, s, index_fn)
+        ingests = ingest(docs, s, index_fn, retry_wait)
+        log(f"  {config}: {len(ingests)} documents ingested")
         time.sleep(settle_seconds)  # near-real-time index
         consecutive = 0
         for n, (kind, spec, question) in enumerate(queries(ds), 1):
-            r = ask_fn(
-                question,
-                roles=list(PERSONAS[spec["persona"]]),
-                settings=s,
-                run_name=f"harness-{config}",
+            r = with_retries(
+                lambda question=question, spec=spec: ask_fn(
+                    question,
+                    roles=list(PERSONAS[spec["persona"]]),
+                    settings=s,
+                    run_name=f"harness-{config}",
+                ),
+                log=log,
+                wait_seconds=retry_wait,
             )
             item = score_item(kind, spec, r)
             items.append(item)
@@ -206,6 +232,9 @@ def main() -> None:
         "sentinel_threshold": base.sentinel_threshold,
         "configs": {},
     }
+    # Not recorded: the first call pays one-time costs (tokens, Key Vault, TLS) that would
+    # otherwise inflate the first config's latency.
+    ask("warm-up", roles=["ALL_STAFF"], settings=base, run_name=None)
     for cfg in configs:
         print(f"== config {cfg}")
         try:

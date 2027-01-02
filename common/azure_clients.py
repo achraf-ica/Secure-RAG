@@ -37,6 +37,12 @@ def credential() -> DefaultAzureCredential:
     return DefaultAzureCredential()
 
 
+# The SDK defaults wait 5-10 minutes on a hung request. Bounded instead: guardrail callers
+# then fail closed, and a user is not left waiting.
+CONNECT_TIMEOUT_S = 10
+READ_TIMEOUT_S = 60
+
+
 # Clients are cached: reusing them keeps the cached Entra token and the open HTTPS
 # connection. Creating one per call costs ~2 s (token fetch) + a TLS handshake each time,
 # which would pollute every latency measurement.
@@ -46,6 +52,7 @@ def _openai_client(endpoint: str, api_version: str) -> AzureOpenAI:
         azure_endpoint=endpoint,
         api_version=api_version,
         azure_ad_token_provider=get_bearer_token_provider(credential(), COGNITIVE_SCOPE),
+        timeout=READ_TIMEOUT_S,
     )
 
 
@@ -71,6 +78,8 @@ def _search_client(endpoint: str, index: str, write: bool) -> SearchClient:
         endpoint=endpoint,
         index_name=index,
         credential=_search_key(SEARCH_ADMIN_KV_NAME if write else SEARCH_QUERY_KV_NAME),
+        connection_timeout=CONNECT_TIMEOUT_S,
+        read_timeout=READ_TIMEOUT_S,
     )
 
 
@@ -95,7 +104,12 @@ def search_index_client(settings: Settings | None = None) -> SearchIndexClient:
 
 @lru_cache(maxsize=2)
 def _content_safety_client(endpoint: str) -> ContentSafetyClient:
-    return ContentSafetyClient(endpoint=endpoint, credential=credential())
+    return ContentSafetyClient(
+        endpoint=endpoint,
+        credential=credential(),
+        connection_timeout=CONNECT_TIMEOUT_S,
+        read_timeout=READ_TIMEOUT_S,
+    )
 
 
 def content_safety_client(settings: Settings | None = None) -> ContentSafetyClient:

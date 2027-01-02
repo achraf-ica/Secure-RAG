@@ -10,6 +10,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from openai import BadRequestError
+
 from common import azure_clients
 from common.config import Settings, get_settings
 from query.retrieval import RetrievedChunk
@@ -27,6 +29,18 @@ appear in the context.
 - Be concise: at most 5 sentences."""
 
 CITATION = re.compile(r"\[([A-Za-z0-9_=-]+__\d{3})\]")
+
+
+class ContentFiltered(RuntimeError):
+    """Azure OpenAI's built-in content filter refused the prompt or the answer.
+
+    It is always on, in every ablation config, and reacts to the whole prompt: an injected
+    chunk in the context can get an innocent question refused.
+    """
+
+
+def is_content_filter(e: BadRequestError) -> bool:
+    return e.code == "content_filter" or "content management policy" in str(e)
 
 
 @dataclass
@@ -67,12 +81,19 @@ def generate(
 ) -> Answer:
     s = settings or get_settings()
     client = client or azure_clients.openai_client(s)
-    resp = client.chat.completions.create(
-        model=s.chat_deployment,
-        messages=build_messages(question, chunks, feedback),
-        temperature=0,
-        max_completion_tokens=400,
-    )
+    try:
+        resp = client.chat.completions.create(
+            model=s.chat_deployment,
+            messages=build_messages(question, chunks, feedback),
+            temperature=0,
+            max_completion_tokens=400,
+        )
+    except BadRequestError as e:
+        if is_content_filter(e):
+            raise ContentFiltered("prompt") from e
+        raise
+    if getattr(resp.choices[0], "finish_reason", None) == "content_filter":
+        raise ContentFiltered("answer")
     text = resp.choices[0].message.content or ""
     return Answer(
         text=text,
